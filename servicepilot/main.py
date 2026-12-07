@@ -46,6 +46,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def prevent_staff_caching(request: Request, call_next):
         path = request.url.path
         response = await call_next(request)
+        if path.startswith("/staff/"):
+            response.headers["Cache-Control"] = "no-store"
         if path == "/feedback":
             response.headers["Cache-Control"] = "no-store"
             response.headers["Referrer-Policy"] = "no-referrer"

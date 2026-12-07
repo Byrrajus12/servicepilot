@@ -18,6 +18,17 @@ password_jobs = CapacityLimiter(4)
 bearer = HTTPBearer(auto_error=False)
 
 
+def browser_cookie(origin: str) -> str:
+    return "__Host-servicepilot_staff" if origin.startswith("https://") else "servicepilot_staff_local"
+
+
+def require_browser_origin(request: Request) -> str:
+    origin = request.app.state.settings.staff_browser_origin
+    if origin is None or request.headers.get("origin") != origin:
+        raise HTTPException(403, "Untrusted browser origin")
+    return origin
+
+
 def _derive(password: str, salt: bytes) -> bytes:
     return scrypt(password.encode(), salt=salt, n=2 ** 15, r=8, p=3, maxmem=64 * 1024 ** 2)
 
@@ -55,19 +66,28 @@ async def employee_transaction(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer)],
 ) -> AsyncIterator[tuple[AsyncSession, Employee, EmployeeSession]]:
-    if credentials is None or len(credentials.credentials) > 128:
+    origin = request.app.state.settings.staff_browser_origin
+    token = credentials.credentials if credentials else None
+    if token is None and origin:
+        token = request.cookies.get(browser_cookie(origin))
+    if token and credentials is None and request.method not in ("GET", "HEAD", "OPTIONS"):
+        require_browser_origin(request)
+    if not token or len(token) > 128:
         raise unauthorized()
     async with request.app.state.session_factory.begin() as session:
         result = (await session.execute(
             select(Employee, EmployeeSession).join(EmployeeSession, and_(
                 EmployeeSession.employee_id == Employee.id, EmployeeSession.tenant_id == Employee.tenant_id,
             )).where(
-                EmployeeSession.token_digest == digest_token(credentials.credentials),
+                EmployeeSession.token_digest == digest_token(token),
                 EmployeeSession.revoked_at.is_(None), EmployeeSession.expires_at > datetime.now(UTC),
                 Employee.disabled.is_(False),
             )
         )).one_or_none()
         if result is None:
+            raise unauthorized()
+        expected_employee = request.headers.get("x-servicepilot-employee")
+        if credentials is None and expected_employee and expected_employee != str(result.Employee.id):
             raise unauthorized()
         yield session, result.Employee, result.EmployeeSession
 

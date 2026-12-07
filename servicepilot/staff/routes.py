@@ -21,7 +21,8 @@ from servicepilot.sms.fence import lock_ownership_change
 from servicepilot.sms.models import SMSDelivery
 from servicepilot.sms.policy import consent_for, is_suppressed, twilio_route_matches
 from servicepilot.staff.auth import (
-    EmployeeTransaction, hash_password, new_session, password_jobs, password_matches, unauthorized,
+    SESSION_TTL, EmployeeTransaction, browser_cookie, hash_password, new_session, password_jobs,
+    password_matches, require_browser_origin, unauthorized,
 )
 from servicepilot.staff.consultations import cancel_consultations, enqueue_answer, latest_inbound, thread_consultations
 from servicepilot.staff.models import Consultation, Employee, EmployeeRole, EmployeeSession, OwnershipEvent, StaffNote
@@ -187,8 +188,7 @@ async def view_thread(session: AsyncSession, conversation: Conversation) -> dict
     return conversation_view(conversation, waiting)
 
 
-@router.post("/sessions")
-async def login(body: Login, request: Request, response: Response) -> dict:
+async def issue_session(body: Login, request: Request) -> tuple[str, datetime]:
     sessions = request.app.state.session_factory
     async with sessions() as session:
         employee = await session.scalar(select(Employee).join(Tenant, Tenant.id == Employee.tenant_id).where(
@@ -201,15 +201,37 @@ async def login(body: Login, request: Request, response: Response) -> dict:
         if current is None or current.disabled or current.password_hash != employee.password_hash:
             raise unauthorized()
         token, expires_at = await new_session(session, current)
+    return token, expires_at
+
+
+@router.post("/sessions")
+async def login(body: Login, request: Request, response: Response) -> dict:
+    token, expires_at = await issue_session(body, request)
     response.headers["Cache-Control"] = "no-store"
     return {"access_token": token, "token_type": "bearer", "expires_at": expires_at}
 
 
+@router.post("/browser-session", status_code=204)
+async def browser_login(body: Login, request: Request) -> Response:
+    origin = require_browser_origin(request)
+    token, _ = await issue_session(body, request)
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    response.set_cookie(
+        browser_cookie(origin), token, max_age=int(SESSION_TTL.total_seconds()),
+        secure=origin.startswith("https://"), httponly=True, samesite="strict",
+    )
+    return response
+
+
 @router.delete("/sessions/current", status_code=204)
-async def logout(tx: EmployeeTransaction) -> Response:
+async def logout(tx: EmployeeTransaction, request: Request) -> Response:
     session, _, employee_session = tx
     employee_session.revoked_at = await session.scalar(select(func.clock_timestamp()))
-    return Response(status_code=204)
+    response = Response(status_code=204)
+    if origin := request.app.state.settings.staff_browser_origin:
+        response.delete_cookie(browser_cookie(origin), secure=origin.startswith("https://"), httponly=True,
+                               samesite="strict")
+    return response
 
 
 @router.get("/me")
