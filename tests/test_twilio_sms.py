@@ -89,11 +89,12 @@ async def test_signature_url_dedup_and_tenant_isolation(twilio_api, sms_data):
         )) == 2
 
 
-async def test_twilio_opt_out_and_opt_in(twilio_api, sms_data):
+@pytest.mark.parametrize(("stop", "stop_type"), [("PAUSE", "STOP"), ("Cancel", None), (" STOP ", None)])
+async def test_twilio_opt_out_and_opt_in(twilio_api, sms_data, stop, stop_type):
     api, _ = twilio_api
     sessions, local, *_ = sms_data
     for index, (body, command) in enumerate([
-        ("PAUSE", "STOP"), ("My appointment", None), ("RESUME", "START"), ("My appointment", None),
+        (stop, stop_type), ("My appointment", None), ("RESUME", "START"), ("My appointment", None),
     ], start=1):
         form = message(Body=body, MessageSid="SM" + f"{index:032x}")
         if command:

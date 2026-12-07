@@ -19,6 +19,17 @@ STOP_WORDS = {"STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "REVOKE
 START_WORDS = {"START", "UNSTOP", "YES"}
 
 
+def sms_control(body: str, *, suppressed: bool = False) -> str | None:
+    word = body.strip().upper()
+    if word in STOP_WORDS:
+        return "STOP"
+    if word in START_WORDS and (word != "YES" or suppressed):
+        return "START"
+    if word in {"HELP", "INFO"}:
+        return "HELP"
+    return None
+
+
 async def repeated_twilio_reply(session: AsyncSession, message: Message) -> bool:
     conversation = await session.get_one(Conversation, message.conversation_id)
     if pending_proposal(conversation) is not None:
@@ -46,15 +57,7 @@ async def ingest_sms(
 
     message = await session.get_one(Message, receipt.message_id)
     consent = await consent_for(session, tenant_id, sms.provider, sms.sender_phone, sms.recipient_phone)
-    word = sms.body.strip().upper()
-    command = provider_command
-    if command is None:
-        if word in STOP_WORDS:
-            command = "STOP"
-        elif word in START_WORDS and (word != "YES" or (consent and consent.suppressed)):
-            command = "START"
-        elif word in {"HELP", "INFO"}:
-            command = "HELP"
+    command = provider_command or sms_control(sms.body, suppressed=bool(consent and consent.suppressed))
 
     if command in {"STOP", "START"}:
         if consent is None:
