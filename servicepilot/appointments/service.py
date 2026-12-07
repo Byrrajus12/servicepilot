@@ -201,7 +201,7 @@ class AppointmentService:
         dealer = await self._dealership(lock_schedule=True)
         await self._require_customer(customer_id)
         vehicle = await self.dms.vehicle(vehicle_id)
-        if vehicle is None or vehicle.customer_id != customer_id:
+        if vehicle is None or vehicle.customer_id != customer_id or vehicle.ownership_reported_at is not None:
             raise RecordNotFound("Vehicle not found for this customer")
 
         slot = await self._available_slot(dealer, start, vehicle_id, customer_id, service_type)

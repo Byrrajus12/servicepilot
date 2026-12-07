@@ -19,9 +19,13 @@ from servicepilot.appointments.service import (
     AppointmentConflict, AppointmentService, InvalidSlot, RecordNotFound,
 )
 from servicepilot.conversations.context import current_identity
-from servicepilot.conversations.models import Conversation
+from servicepilot.conversations.models import Conversation, Message
 from servicepilot.conversations.pending import ActionType, ConditionalRequest, Proposal, PublishedProposal
 from servicepilot.integrations.mock_dms import MockDMSAdapter
+from servicepilot.lifecycle.customer import customer_surveys, report_former_vehicle, report_relationship
+from servicepilot.lifecycle.feedback import SurveyAnswers, answer_patch, submit, survey_view
+from servicepilot.sms.fence import lock_ownership_change
+from servicepilot.sms.policy import consent_for, is_suppressed
 from servicepilot.staff.consultations import pending_consultation
 from servicepilot.tenancy.models import Tenant
 
@@ -38,6 +42,7 @@ class AdvisorContext:
     sessions: async_sessionmaker[AsyncSession]
     inbound_id: UUID
     attempt: int
+    lifecycle: dict = field(default_factory=dict)
     tool_calls: list[dict[str, str]] = field(default_factory=list)
     tool_details: list[dict] = field(default_factory=list)
     proposal: Proposal | None = None
@@ -171,11 +176,13 @@ async def _read(
 
 @function_tool(failure_error_function=tool_failure)
 async def get_customer_vehicles(ctx: RunContextWrapper[AdvisorContext]) -> dict:
-    """List vehicles owned by the resolved customer."""
+    """List current and former vehicles on the resolved customer's record."""
     async def read(dms: MockDMSAdapter, service: AppointmentService) -> dict:
         vehicles = await service.vehicles(ctx.context.customer_id)
         return limited("vehicles", [
-            vehicle_data(VehicleResponse.model_validate(v)) for v in vehicles[:RESULT_LIMIT + 1]
+            vehicle_data(VehicleResponse.model_validate(v))
+            | {"ownership": "former" if v.ownership_reported_at is not None else "current"}
+            for v in vehicles[:RESULT_LIMIT + 1]
         ])
 
     return await _read(ctx.context, "get_customer_vehicles", read)
@@ -523,7 +530,101 @@ async def get_service_information(ctx: RunContextWrapper[AdvisorContext], day: d
     return await _read(ctx.context, "get_service_information", read, private=False, diagnostic=diagnostic)
 
 
+async def _lifecycle_tool(context: AdvisorContext, name: str, operation, *, quote: str | None = None) -> dict:
+    try:
+        async with context.sessions.begin() as session:
+            await lock_ownership_change(session, context.tenant_id, context.conversation_id)
+            conversation = await lock_conversation(session, context.tenant_id, context.conversation_id)
+            row = await session.get(AgentExecution, context.inbound_id)
+            now = await session.scalar(select(func.clock_timestamp()))
+            result = {"status": "stale_attempt"}
+            if (conversation is not None and row is not None and row.tenant_id == context.tenant_id
+                and row.conversation_id == context.conversation_id and owns_lease(row, context.attempt, now)
+                and conversation.owner == "ai" and conversation.ownership_version == context.ownership_version):
+                result = {"status": "identity_required"}
+                if context.customer_id is not None and await appointment_customer(session, conversation) == context.customer_id:
+                    inbound = await session.get_one(Message, row.source_message_id)
+                    consent = await consent_for(session, context.tenant_id, inbound.provider, inbound.from_number, inbound.to_number)
+                    if is_suppressed(consent, inbound.created_at):
+                        result = {"status": "sms_suppressed"}
+                    elif quote is not None and (
+                        row.resume_source_id is not None or not quote.strip() or quote.strip() not in inbound.body
+                    ):
+                        result = {"status": "direct_customer_evidence_required"}
+                    else:
+                        result = await operation(session, conversation, inbound.id, now)
+    except SQLAlchemyError:
+        result = {"status": "tool_error"}
+    context.tool_calls.append({"name": name, "outcome": result["status"]})
+    return result
+
+
+@function_tool(failure_error_function=tool_failure)
+async def report_vehicle_sold(
+    ctx: RunContextWrapper[AdvisorContext], vehicle_id: UUID, customer_quote: str, ended_on: date | None = None,
+) -> dict:
+    """Record that the customer explicitly no longer owns this one identified vehicle. Provide a verbatim quote from the current SMS. Leave ended_on empty unless the customer gave a definite date."""
+    async def operation(session, conversation, message_id, now):
+        return {"status": await report_former_vehicle(session, conversation, message_id, vehicle_id, ended_on, now)}
+
+    return await _lifecycle_tool(ctx.context, "report_vehicle_sold", operation, quote=customer_quote)
+
+
+@function_tool(failure_error_function=tool_failure)
+async def update_service_relationship(
+    ctx: RunContextWrapper[AdvisorContext], status: Literal["relocated", "services_elsewhere"], customer_quote: str,
+) -> dict:
+    """Record a clearly permanent relocation or a statement that the customer now services elsewhere. Never use for travel or a possible move. Provide a verbatim quote from the current SMS."""
+    async def operation(session, conversation, message_id, now):
+        return {"status": await report_relationship(session, conversation, message_id, status)}
+
+    return await _lifecycle_tool(ctx.context, "update_service_relationship", operation, quote=customer_quote)
+
+
+@function_tool(failure_error_function=tool_failure)
+async def get_feedback_surveys(ctx: RunContextWrapper[AdvisorContext]) -> dict:
+    """List scoped survey invitations, service visits, questions and saved draft answers. Clarify the visit if several match."""
+    async def operation(session, conversation, _message_id, now):
+        return {"status": "ok", "surveys": [
+            survey_view(survey, visit) | {"draft": survey.draft}
+            for survey, visit in await customer_surveys(session, conversation, now)
+        ]}
+
+    return await _lifecycle_tool(ctx.context, "get_feedback_surveys", operation)
+
+
+@function_tool(strict_mode=False, failure_error_function=tool_failure)
+async def save_survey_feedback(
+    ctx: RunContextWrapper[AdvisorContext], survey_id: UUID, answers: SurveyAnswers, customer_quote: str,
+    authorized_to_submit: bool,
+) -> dict:
+    """Save survey answers from the current SMS. Set overall or staff only for an explicit score for that question, and recommend only for an explicit recommendation answer. Put praise, criticism and wait times in comments using the customer's own words. Omit unanswered or unchanged fields. Use null only for an explicit request to clear an answer. Quote the current SMS verbatim. Set authorized_to_submit only for clear submission intent, including acceptance of the SMS invitation. If intent is unclear, save the draft and ask."""
+    async def operation(session, conversation, message_id, now):
+        rows = await customer_surveys(session, conversation, now, survey_id, lock=True)
+        if not rows:
+            return {"status": "not_found"}
+        survey, visit = rows[0]
+        if survey.submitted_at is not None:
+            return {"status": "already_submitted", "answers_changed": False}
+        if survey.expires_at <= now:
+            return {"status": "expired"}
+        draft = answer_patch(survey, answers)
+        survey.draft = draft
+        status = "draft_saved"
+        if authorized_to_submit:
+            status = await submit(
+                session, survey, draft, "sms", now, conversation_id=conversation.id, message_id=message_id,
+            )
+        view = survey_view(survey, visit)
+        return {"status": status, "answers": draft, "missing_required": [
+            question["key"] for question in view["questions"] if question["required"] and question["key"] not in draft
+        ]}
+
+    return await _lifecycle_tool(ctx.context, "save_survey_feedback", operation, quote=customer_quote)
+
+
 ADVISOR_TOOLS = [
     get_customer_vehicles, get_customer_appointments, get_appointment_details, get_available_slots,
     propose_booking, propose_reschedule, propose_cancellation, get_service_information, ask_dealership_staff,
+    report_vehicle_sold, update_service_relationship, get_feedback_surveys, save_survey_feedback,
 ]

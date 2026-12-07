@@ -69,7 +69,8 @@ async def test_agent_sdk_receives_scoped_context_and_registers_proposal_and_read
         assert {tool.name for tool in agent.tools} == {
             "get_customer_vehicles", "get_customer_appointments", "get_appointment_details", "get_available_slots",
             "propose_booking", "propose_reschedule", "propose_cancellation",
-            "get_service_information", "ask_dealership_staff",
+            "get_service_information", "ask_dealership_staff", "report_vehicle_sold",
+            "update_service_relationship", "get_feedback_surveys", "save_survey_feedback",
         }
         for tool in agent.tools:
             assert not {"tenant_id", "customer_id", "conversation_id"} & tool.params_json_schema["properties"].keys()

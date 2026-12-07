@@ -59,7 +59,7 @@ async def prepare_proposal(
         if kind == "reschedule" and scheduled_start == appointment.scheduled_start:
             raise InvalidSlot
     vehicle = await dms.vehicle(vehicle_id)
-    if vehicle is None or vehicle.customer_id != customer_id:
+    if vehicle is None or vehicle.customer_id != customer_id or (kind == "book" and vehicle.ownership_reported_at):
         raise RecordNotFound
     if scheduled_start is not None:
         await service.check_slot(scheduled_start, vehicle_id, appointment_id, service_type=service_type)

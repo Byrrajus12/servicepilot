@@ -31,6 +31,7 @@ from servicepilot.conversations.pending import (
     HANDOFF, AppointmentActionResult, ConditionalRequest, PublishedProposal, pending_proposal, retire_pending,
 )
 from servicepilot.conversations.schemas import InboundResult
+from servicepilot.lifecycle.customer import advisor_lifecycle
 from servicepilot.sms.delivery import enqueue_reply
 from servicepilot.sms.policy import consent_for, is_suppressed, twilio_route_matches
 from servicepilot.sms.retry import retry_delay
@@ -156,6 +157,15 @@ async def unverified_commitment(
     if output.appointment_commitment != "none":
         # Only the canonical proposal or confirmation outcome can speak for an appointment operation.
         return "model_authored_appointment_commitment"
+    lifecycle_evidence = {
+        "vehicle_updated": ("report_vehicle_sold", {"updated", "already_updated"}),
+        "relationship_updated": ("update_service_relationship", {"updated", "already_updated"}),
+        "survey_submitted": ("save_survey_feedback", {"submitted"}),
+    }
+    if output.lifecycle_commitment != "none":
+        tool, outcomes = lifecycle_evidence[output.lifecycle_commitment]
+        if not any(item["name"] == tool and item["outcome"] in outcomes for item in context.tool_calls):
+            return "unverified_lifecycle_commitment"
     if output.staff_commitment == "new_request" and not context.consultation_questions:
         return "missing_staged_consultation"
     if output.staff_commitment == "existing_request":
@@ -754,6 +764,9 @@ async def _run_attempt(
                     session, tenant_id, conversation_id, history_limit=HISTORY_LIMIT,
                     before_inbound=anchor,
                 )
+                thread = await session.get_one(Conversation, conversation_id)
+                if snapshot is not None and snapshot.operations.customer is not None:
+                    context.lifecycle = await advisor_lifecycle(session, thread, snapshot.operations.customer.id, now)
                 if resumed and anchor.id != inbound.id:
                     context.resume_latest_sms = anchor.body[:1600]
                 inbound_body = inbound.body
