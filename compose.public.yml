@@ -1,0 +1,112 @@
+name: servicepilot-public
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: servicepilot
+      POSTGRES_DB: servicepilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, servicepilot, -d, servicepilot]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+    restart: unless-stopped
+
+  migrate:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+asyncpg://servicepilot@db:5432/servicepilot
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    command: [alembic, upgrade, head]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build: .
+    environment: &app_env
+      DATABASE_URL: postgresql+asyncpg://servicepilot@db:5432/servicepilot
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY}
+      STAFF_BROWSER_ORIGIN: https://${DEMO_HOST:?Set DEMO_HOST}
+      FEEDBACK_ORIGIN: https://${DEMO_HOST:?Set DEMO_HOST}
+      ENABLE_GUIDED_DEMO: "true"
+      PUBLIC_DEMO: "true"
+      ENABLE_SMS_SIMULATION: "true"
+      SMS_TRANSPORT: simulation
+      DEMO_INVITE_CODE: ${DEMO_INVITE_CODE:-}
+      DEMO_SESSION_MINUTES: ${DEMO_SESSION_MINUTES:-120}
+      DEMO_TURN_LIMIT: ${DEMO_TURN_LIMIT:-65}
+      DEMO_RESET_LIMIT: ${DEMO_RESET_LIMIT:-8}
+      DEMO_ACTIVE_SESSIONS: ${DEMO_ACTIVE_SESSIONS:-15}
+      DEMO_SESSIONS_PER_HOUR: ${DEMO_SESSIONS_PER_HOUR:-30}
+      DEMO_RETAINED_RUNS: ${DEMO_RETAINED_RUNS:-1000}
+      DEMO_RETENTION_HOURS: ${DEMO_RETENTION_HOURS:-24}
+      WORKER_HEARTBEAT_FILE: /run/servicepilot/heartbeat
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      AGENT_MODEL: ${AGENT_MODEL:-gpt-6-luna}
+      AGENT_REASONING_EFFORT: ${AGENT_REASONING_EFFORT:-low}
+    command: [uvicorn, "servicepilot.main:app", --host, "0.0.0.0", --port, "8000", --forwarded-allow-ips, "172.30.72.2"]
+    volumes:
+      - heartbeat:/run/servicepilot:ro
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      worker:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build: .
+    environment: *app_env
+    command: [python, -m, servicepilot.worker]
+    volumes:
+      - heartbeat:/run/servicepilot
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 155s
+    healthcheck:
+      test: [CMD, python, -m, servicepilot.worker, --health]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Web.Dockerfile
+    environment:
+      DEMO_HOST: ${DEMO_HOST:?Set DEMO_HOST}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      default:
+        ipv4_address: 172.30.72.2
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.72.0/24
+
+volumes:
+  db_data:
+  heartbeat:
+  caddy_data:
+  caddy_config:
