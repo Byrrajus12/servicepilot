@@ -24,7 +24,9 @@ from servicepilot.staff.auth import (
     SESSION_TTL, EmployeeTransaction, browser_cookie, hash_password, new_session, password_jobs,
     password_matches, require_browser_origin, unauthorized,
 )
-from servicepilot.staff.consultations import cancel_consultations, enqueue_answer, latest_inbound, thread_consultations
+from servicepilot.staff.consultations import (
+    cancel_consultations, enqueue_answer, followup_status, latest_inbound, thread_consultations, with_followup,
+)
 from servicepilot.staff.models import Consultation, Employee, EmployeeRole, EmployeeSession, OwnershipEvent, StaffNote
 from servicepilot.tenancy.models import Tenant
 
@@ -380,10 +382,10 @@ async def consultations(
         query = query.where(Consultation.conversation_id == conversation_id)
     if status is not None:
         query = query.where(Consultation.status == status)
-    rows = await session.scalars(query.order_by(
+    rows = await session.execute(with_followup(query).order_by(
         Consultation.created_at.desc(), Consultation.id.desc(),
     ).offset(page.offset).limit(page.limit))
-    return [consultation_view(row) for row in rows]
+    return [consultation_view(item) | {"followup_status": followup_status(item, *work)} for item, *work in rows]
 
 
 async def consultation_for_staff(

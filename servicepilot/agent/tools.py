@@ -26,7 +26,8 @@ from servicepilot.lifecycle.customer import customer_surveys, report_former_vehi
 from servicepilot.lifecycle.feedback import SurveyAnswers, answer_patch, submit, survey_view
 from servicepilot.sms.fence import lock_ownership_change
 from servicepilot.sms.policy import consent_for, is_suppressed
-from servicepilot.staff.consultations import pending_consultation
+from servicepilot.staff.consultations import pending_consultation, thread_consultations
+from servicepilot.staff.models import Consultation
 from servicepilot.tenancy.models import Tenant
 
 RESULT_LIMIT = 10
@@ -52,6 +53,8 @@ class AdvisorContext:
     consultation_questions: list[str] = field(default_factory=list)
     condition_questions: set[str] = field(default_factory=set)
     staff_fact: str | None = None
+    staff_question: str | None = None
+    approved_consultations: list[dict] = field(default_factory=list)
     resume_latest_sms: str | None = None
     awaiting_staff: bool = False
     requires_fresh_consent: bool = False
@@ -405,7 +408,11 @@ async def propose_cancellation(ctx: RunContextWrapper[AdvisorContext], appointme
 
 async def _reuse_consultation(context: AdvisorContext, reference: UUID, addresses_condition: bool) -> dict:
     unavailable = {"status": "consultation_unavailable"}
-    if context.staff_fact is not None or not any(
+    if context.staff_fact is not None:
+        return unavailable
+    approved = next((item for item in context.approved_consultations
+                     if not addresses_condition and item["id"] == reference and item["status"] == "resolved"), None)
+    if approved is None and not any(
         item["id"] == reference and item["status"] in ("open", "answered") for item in context.consultations
     ):
         return unavailable
@@ -423,6 +430,14 @@ async def _reuse_consultation(context: AdvisorContext, reference: UUID, addresse
             resolution, customer = await current_identity(session, conversation)
             if (resolution != conversation.customer_resolution
                     or (customer.id if customer else None) != context.customer_id):
+                return unavailable
+            if approved is not None:
+                fact = await session.scalar(select(Consultation.public_fact).where(
+                    *thread_consultations(conversation), Consultation.id == reference,
+                    Consultation.ownership_version == conversation.ownership_version, Consultation.status == "resolved",
+                ))
+                if fact:
+                    return {"status": "consultation_resolved", "consultation_id": str(reference), "approved_fact": fact}
                 return unavailable
             existing = await pending_consultation(session, conversation, reference)
             if existing is None or (addresses_condition and (

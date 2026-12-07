@@ -91,6 +91,41 @@ async def test_advisor_preserves_composed_sms_through_real_sdk_runner(monkeypatc
     assert reply.body == sms
 
 
+@pytest.mark.parametrize(("answer", "sms", "safe"), [
+    ("It is available.", "Yes, we have a loaner for Friday.", True),
+    ("Yup we have a couple she's good, tell her to bring her license tho.",
+     "We have a loaner for Friday. Please bring your driver's license.", True),
+    ("Nah we're all out Friday", "We're out of loaners for Friday.", True),
+    ("Only after 2", "We can offer a loaner Friday after 2 PM.", True),
+    ("Not sure yet", "We don't have a confirmed answer yet for Friday.", True),
+    ("It is available.", "I couldn't confirm availability.", False),
+])
+async def test_staff_followup_has_no_tools_and_requires_semantic_review(monkeypatch, answer, sms, safe):
+    context = AdvisorContext(uuid4(), uuid4(), None, async_sessionmaker(), uuid4(), 1, staff_fact=answer)
+    evidence = {"original_customer_sms": "Can I get a loaner on Friday?",
+                "staff_question": "Is a loaner available to this customer Friday?", "approved_answer": answer}
+    calls = []
+
+    async def model_response(_self, *, system_instructions, input, tools, output_schema, **kwargs):
+        assert not tools and output_schema is not None
+        calls.append(system_instructions)
+        assert answer in json.dumps(input, default=str) or evidence["approved_answer"] in str(input)
+        payload = {"sms": sms} if len(calls) == 1 else {"safe": safe, "condition_met": False}
+        return ModelResponse(output=[message({
+            "type": "output_text", "text": json.dumps(payload), "annotations": [],
+        })], usage=Usage(requests=1), response_id=f"resp_{len(calls)}")
+
+    monkeypatch.setattr(OpenAIResponsesModel, "get_response", model_response)
+    settings = Settings(database_url="postgresql+asyncpg://localhost/unused", openai_api_key="test-key")
+    reply = await run_advisor(settings, context, json.dumps({
+        "staff_followup": evidence, "dealership_local_date": "2026-12-07",
+    }))
+    assert reply.model_calls == 2 and not context.tool_calls
+    assert reply.staff_answer_verified is safe
+    assert reply.body == (sms if safe else None)
+    assert "authoritative" in calls[0] and "Reject invented uncertainty" in calls[1]
+
+
 @pytest.mark.parametrize(("model", "requested", "expected", "tokens"), [
     ("gpt-4.1-mini", None, None, 512),
     ("gpt-6-luna", None, "low", 2048),

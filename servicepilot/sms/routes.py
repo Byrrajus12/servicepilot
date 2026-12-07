@@ -12,6 +12,7 @@ from servicepilot.conversations.schemas import InboundSMS
 from servicepilot.sms.delivery import apply_receipt
 from servicepilot.sms.ingest import ingest_sms
 from servicepilot.sms.models import SMSDelivery
+from servicepilot.staff.consultations import resolve_delivered_followup
 from servicepilot.sms.policy import twilio_channel
 from servicepilot.sms.request import read_sms_body
 from servicepilot.sms.transport import INBOUND_PATH, STATUS_PATH, TWILIO_STATUSES, SendReceipt, valid_message_sid
@@ -115,5 +116,6 @@ async def twilio_status(delivery_id: UUID, request: Request) -> Response:
             raise HTTPException(409, "Delivery SID does not match")
         now = await session.scalar(select(func.clock_timestamp()))
         if apply_receipt(row, SendReceipt(sid, status, error), now):
+            await resolve_delivered_followup(session, row, now)
             logger.info("Twilio callback for SMS delivery %s status %s code %s", row.id, row.status, row.error_code)
     return Response(status_code=204)

@@ -254,11 +254,6 @@ async def _claim(
             target.lease_expires_at = None
             target.next_attempt_at = None
             target.error_code = "attempts_exhausted"
-            if target.resume_source_id is not None:
-                consultation = await active_consultation(session, conversation, target.id, target.resume_source_id)
-                if consultation is not None:
-                    consultation.status = "canceled"
-                    consultation.resolved_at = now
             return None
 
     target.status = "running"
@@ -299,6 +294,8 @@ async def _finish(
             error_code = "consultation_superseded"
         elif await session.scalar(select(unfinished_customer_turn(row.tenant_id, row.conversation_id))):
             error_code = "consultation_interrupted"
+        elif reply is not None and not reply.staff_answer_verified:
+            error_code = "staff_followup_unverified"
 
     if reply is not None:
         if conversation.status != "open":
@@ -423,9 +420,6 @@ async def _finish(
                 conversation.conditional_request = condition.model_dump(mode="json")
             if (consultation is not None or condition is not None) and row.attempts < settings.agent_max_attempts:
                 row.next_attempt_at = now + retry_delay(settings.worker_retry_base_seconds, row.attempts)
-            elif consultation is not None:
-                consultation.status = "canceled"
-                consultation.resolved_at = now
         else:
             conversation.conditional_request = condition.model_dump(mode="json") if condition is not None else None
             if context.consultation_questions:
@@ -469,17 +463,16 @@ async def _finish(
             )
             row.reply_id = outbound.id
             row.status = "completed"
-            if consultation is not None:
-                consultation.status = "resolved"
-                consultation.resolved_at = now
     else:
         row.status = "failed"
         row.error_code = error_code or "execution_error"
         if row.error_code == "consultation_interrupted":
             row.status = "pending"
-        elif row.attempts < settings.agent_max_attempts and _retryable(row.error_code):
+        elif row.attempts < settings.agent_max_attempts and (
+            _retryable(row.error_code) or (consultation is not None and row.error_code == "staff_followup_unverified")
+        ):
             row.next_attempt_at = now + retry_delay(settings.worker_retry_base_seconds, row.attempts)
-        elif consultation is not None:
+        elif consultation is not None and row.error_code in {"sms_suppressed", "identity_changed", "conversation_closed"}:
             consultation.status = "canceled"
             consultation.resolved_at = now
     row.duration_ms = duration_ms
@@ -683,13 +676,14 @@ async def _run_attempt(
                 resumed = row.resume_source_id is not None
                 if resumed:
                     consultation = await active_consultation(session, conversation, row.id, inbound.id)
-                    if consultation is None:
+                    if consultation is None or not consultation.public_fact:
                         row.status = "failed"
                         row.error_code = "consultation_superseded"
                         row.lease_expires_at = None
                         _save_advisor_attempt(row, context, None, int((monotonic() - started) * 1000), None, [row.id])
                         return
                     context.staff_fact = consultation.public_fact
+                    context.staff_question = consultation.question
                 rows = (await session.execute(select(Consultation, Message.body)
                     .join(Message, Message.id == Consultation.inbound_id).where(
                         *thread_consultations(conversation), Consultation.id != row.id,
@@ -700,13 +694,21 @@ async def _run_attempt(
                     {"id": item.id, "customer_request": body[:500], "staff_question": item.question,
                      "status": item.status} for item, body in rows
                 ]
-                resolved = (await session.scalars(select(Consultation).where(
+                approved = (await session.execute(select(Consultation, Message.body, Message.occurred_at)
+                    .join(Message, Message.id == Consultation.inbound_id).where(
                     *thread_consultations(conversation), Consultation.ownership_version == conversation.ownership_version,
-                    Consultation.status == "resolved", Consultation.public_fact.is_not(None),
+                    Consultation.id != row.id, Consultation.status.in_(("answered", "resolved")),
+                    Consultation.public_fact.is_not(None),
                     Consultation.answered_at >= now - timedelta(hours=24),
                 ).order_by(Consultation.answered_at.desc(), Consultation.id).limit(10))).all()
+                context.approved_consultations = [
+                    {"id": item.id, "customer_request": body[:500], "staff_question": item.question,
+                     "approved_answer": item.public_fact, "request_at": occurred_at, "status": item.status}
+                    for item, body, occurred_at in approved
+                ]
+                approved_ids = {item.id for item, _, _ in approved}
                 active = [item for item, _ in rows if item.status in ("open", "answered")]
-                for item in active + resolved:
+                for item in [item for item, _, _ in approved] + [item for item in active if item.id not in approved_ids]:
                     context.consultation_history.setdefault(" ".join(item.question.casefold().split()), {
                         "id": item.id, "status": item.status, "public_fact": item.public_fact,
                         "answered_at": item.answered_at, "condition_request_id": item.condition_request_id,
@@ -723,6 +725,7 @@ async def _run_attempt(
                 if conversation.customer_id is not None and decision_customer is None:
                     context.consultations.clear()
                     context.consultation_history.clear()
+                    context.approved_consultations.clear()
                     context.awaiting_staff = False
                     if resumed:
                         row.status, row.error_code, row.lease_expires_at = "failed", "identity_changed", None

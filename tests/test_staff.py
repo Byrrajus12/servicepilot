@@ -15,7 +15,8 @@ from servicepilot.agent.tools import (
     ask_dealership_staff, get_available_slots, get_service_information, interpret_appointment_reply, propose_reschedule,
 )
 from servicepilot.appointments.service import AppointmentService
-from servicepilot.db.models import Appointment, Conversation, Employee, EmployeeSession, Tenant
+from servicepilot.config import Settings
+from servicepilot.db.models import Appointment, Employee, EmployeeSession, Tenant
 from servicepilot.integrations.mock_dms import MockDMSAdapter
 from servicepilot.main import create_app
 from servicepilot.sms.delivery import deliver_next
@@ -91,7 +92,9 @@ async def drain_delivery(api, sessions, transport):
 
 
 async def test_staff_validation_does_not_echo_password_input():
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()), base_url="http://test") as api:
+    settings = Settings(_env_file=None, database_url="postgresql+asyncpg://localhost/test")
+    app = create_app(settings)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
         response = await api.post("/staff/sessions", json={
             "dealership": "demo", "username": "advisor", "password": ["synthetic-private-value"],
         })
@@ -251,7 +254,7 @@ async def test_consultation_answer_is_private_until_resumed_and_reclaims_expired
             await invoke(ask_dealership_staff, context, question="Is there a grace period?")
             return ModelReply("I can help move your appointment. Let me check the fee with our team.", 1, 1)
         assert context.staff_fact == fact and context.pending is None and context.awaiting_staff
-        return ModelReply("Good news, we can move your appointment for free.", 1, 1)
+        return ModelReply("Good news, we can move your appointment for free.", 1, 1, staff_answer_verified=True)
 
     monkeypatch.setattr(execution, "run_advisor", model)
     settings = settings_for(sms_api)
@@ -282,9 +285,10 @@ async def test_consultation_answer_is_private_until_resumed_and_reclaims_expired
         source.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
     assert await execution.process_next(sessions, settings)
     assert not await execution.process_next(sessions, settings)
-    assert {item["status"] for item in await list_consultations(sms_api, receipt, advisor)} == {"resolved", "open"}
+    assert {item["status"] for item in await list_consultations(sms_api, receipt, advisor)} == {"answered", "open"}
     transport = RecordingTransport()
     await drain_delivery(sms_api, sessions, transport)
+    assert {item["status"] for item in await list_consultations(sms_api, receipt, advisor)} == {"resolved", "open"}
     assert transport.bodies == [
         "I can help move your appointment. Let me check the fee with our team.",
         "Good news, we can move your appointment for free.",
@@ -317,7 +321,7 @@ async def test_semantic_change_invalidates_old_consultation_work(
             await invoke(ask_dealership_staff, context, question="What is the fee?")
             return ModelReply("I'll check on the fee.", 1, 1)
         if body == "Original request":
-            return ModelReply("There is an old fee.", 1, 1)
+            return ModelReply("There is an old fee.", 1, 1, staff_answer_verified=True)
         assert payload["consultations"][0]["staff_question"] == "What is the fee?"
         consultation_id, = [item["id"] for item in context.consultations]
         draft = AdvisorOutput(sms=withdrawal_sms, superseded_consultations=[consultation_id])
@@ -356,7 +360,7 @@ async def test_relevant_update_keeps_staff_work(monkeypatch, sms_api, sms_data, 
         payload = json.loads(model_input)
         if context.staff_fact:
             assert payload["latest_customer_sms_during_wait"] == "Any update?"
-            return ModelReply("The part arrived this morning.", 1, 1)
+            return ModelReply("The part arrived this morning.", 1, 1, staff_answer_verified=True)
         if payload["current_inbound_sms"] == "Any update?":
             assert context.consultations
             processing.set()
@@ -391,10 +395,10 @@ async def test_relevant_update_keeps_staff_work(monkeypatch, sms_api, sms_data, 
         await answer()
     assert await execution.process_next(sessions, settings)
     assert not await execution.process_next(sessions, settings)
-    item, = await list_consultations(sms_api, receipt, advisor)
-    assert item["status"] == "resolved"
     transport = RecordingTransport()
     await drain_delivery(sms_api, sessions, transport)
+    item, = await list_consultations(sms_api, receipt, advisor)
+    assert item["status"] == "resolved" and item["followup_status"] == "delivered"
     assert transport.bodies == [
         "I'll ask the parts team.", "I'm checking with the parts team.", "The part arrived this morning.",
     ]
@@ -410,7 +414,7 @@ async def test_inflight_resumption_yields_to_customer_withdrawal(monkeypatch, sm
         if context.staff_fact:
             resuming.set()
             await release.wait()
-            return ModelReply("The part arrived.", 1, 1)
+            return ModelReply("The part arrived.", 1, 1, staff_answer_verified=True)
         if json.loads(model_input)["current_inbound_sms"] == "Has the part arrived?":
             await invoke(ask_dealership_staff, context, question="Did the part arrive?")
             return ModelReply("I'll ask the parts team.", 1, 1)
@@ -442,6 +446,65 @@ async def test_inflight_resumption_yields_to_customer_withdrawal(monkeypatch, sm
         assert [attempt["error_code"] for attempt in row.advisor_attempts] == [
             "consultation_interrupted", "consultation_superseded",
         ]
+
+
+@pytest.mark.parametrize("takeover", [False, True])
+async def test_unverified_or_fenced_staff_reply_never_enqueues_sms(monkeypatch, sms_api, sms_data, staff, takeover):
+    sessions = sms_data[0]
+    settings = settings_for(sms_api)
+    settings.agent_max_attempts = 2
+    settings.worker_retry_base_seconds = 0
+    manager, _ = staff["manager"]
+    started, release = asyncio.Event(), asyncio.Event()
+    answer = "We can drop them off at home, but cannot pick them up."
+    question = "Can we take this customer home and pick them up after service?"
+    inbound = "Can I get a ride home and back?"
+
+    async def model(_, context, model_input):
+        if context.staff_fact is None:
+            await invoke(ask_dealership_staff, context, question=question)
+            return ModelReply("I'll ask the service team about a ride.", 1, 1)
+        assert json.loads(model_input)["staff_followup"] == {
+            "original_customer_sms": inbound, "staff_question": question, "approved_answer": answer,
+        }
+        if takeover:
+            started.set()
+            await release.wait()
+            return ModelReply("We can take you home, but can't pick you up.", 1, 1, staff_answer_verified=True)
+        return ModelReply("I can't confirm whether we can give you a ride.", 1, 1)
+
+    monkeypatch.setattr(execution, "run_advisor", model)
+    receipt = await simulate(sms_api, body=inbound)
+    assert await execution.process_next(sessions, settings)
+    transport = RecordingTransport()
+    await drain_delivery(sms_api, sessions, transport)
+    request, = await list_consultations(sms_api, receipt, manager)
+    path = thread(receipt) + f"/consultations/{request['id']}/answer"
+    assert (await sms_api.put(path, headers=manager, json={"public_fact": answer})).is_success
+    if takeover:
+        task = asyncio.create_task(execution.process_next(sessions, settings))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            assert (await set_owner(sms_api, receipt, manager, "human", 0)).is_success
+        finally:
+            release.set()
+            await task
+    else:
+        for _ in range(settings.agent_max_attempts):
+            assert await execution.process_next(sessions, settings)
+        assert not await execution.process_next(sessions, settings)
+    current, = await list_consultations(sms_api, receipt, manager)
+    assert current["public_fact"] == answer
+    assert (current["status"], current["followup_status"]) == (
+        ("canceled", None) if takeover else ("answered", "failed")
+    )
+    async with sessions() as session:
+        row = await session.get_one(AgentExecution, UUID(request["id"]))
+        assert row.status == "failed" and row.reply_id is None
+        assert row.error_code == ("ownership_changed" if takeover else "staff_followup_unverified")
+        assert row.next_attempt_at is None
+    await drain_delivery(sms_api, sessions, transport)
+    assert transport.bodies == ["I'll ask the service team about a ride."]
 
 
 async def test_exact_lookup_offers_verified_alternatives_for_closure_duration_and_full_slot(
@@ -552,7 +615,14 @@ async def test_consultation_reuses_open_answered_and_recent_resolved_work(monkey
 
     async def model(_, context, model_input):
         if context.staff_fact is not None:
-            return ModelReply(context.staff_fact, 1, 1)
+            return ModelReply(context.staff_fact, 1, 1, staff_answer_verified=True)
+        payload = json.loads(model_input)
+        if payload["current_inbound_sms"] == "What did you say I should budget for that visit?":
+            approved, = payload["approved_consultations"]
+            assert approved["staff_question"] == question and approved["approved_answer"] == fact
+            result = await invoke(ask_dealership_staff, context, consultation_reference=approved["id"])
+            assert result["status"] == "consultation_resolved" and result["approved_fact"] == fact
+            return ModelReply(fact, 1, 1)
         repeated_question = f" {question.upper().replace(' ', '  ')} " if states else question
         result = await invoke(ask_dealership_staff, context, question=repeated_question)
         status = result["status"]
@@ -590,6 +660,8 @@ async def test_consultation_reuses_open_answered_and_recent_resolved_work(monkey
     reused = await process(sms_api, await simulate(sms_api, body="What was the oil change quote?"))
     assert reused["reply"]["body"] == fact
     assert states == ["consultation_prepared", "consultation_open", "consultation_answered", "consultation_resolved"]
+    paraphrased = await process(sms_api, await simulate(sms_api, body="What did you say I should budget for that visit?"))
+    assert paraphrased["reply"]["body"] == fact
     claim_historical_followup = True
     stale = await process(sms_api, await simulate(sms_api, body="Could you confirm the earlier quote?"))
     assert stale["reply"]["body"] == execution.UNVERIFIED_OPERATION_REPLY
@@ -792,7 +864,7 @@ async def test_condition_survives_history_and_staff_answer_requires_fresh_confir
                                  scheduled_start=revised_start.isoformat()))["status"] == "proposal_prepared"
             return ModelReply("We can move it without a fee.", 1, 1,
                               AdvisorOutput(sms="We can move it without a fee.", condition_evidence="staff_fact"),
-                              verified_proposal_information="We can move it without a fee.")
+                              verified_proposal_information="We can move it without a fee.", staff_answer_verified=True)
         if payload["current_inbound_sms"] == "Sure, only if there is no extra fee.":
             await invoke(ask_dealership_staff, context, question="Does that move incur a fee?", addresses_condition=True)
             return ModelReply("I'll check with our team about the fee.", 1, 1)

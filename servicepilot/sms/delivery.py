@@ -21,7 +21,9 @@ from servicepilot.sms.retry import retry_delay
 from servicepilot.sms.transport import (
     SEND_TIMEOUT_SECONDS, OutboundSMS, SendError, SendReceipt, SMSTransport,
 )
-from servicepilot.staff.consultations import consultation_delivery_relevant, unfinished_customer_turn
+from servicepilot.staff.consultations import (
+    consultation_delivery_relevant, resolve_delivered_followup, unfinished_customer_turn,
+)
 
 logger = getLogger(__name__)
 TERMINAL = {"delivered", "failed", "undelivered"}
@@ -263,7 +265,8 @@ async def deliver_next(
         if row.status != "sending" or row.attempts != attempt or row.lease_expires_at <= now:
             return True
         if receipt is not None:
-            apply_receipt(row, receipt, now)
+            if apply_receipt(row, receipt, now):
+                await resolve_delivered_followup(session, row, now)
         elif failure.kind == "retryable" and attempt < settings.sms_delivery_max_attempts:
             row.status = "pending"
             row.submission_started = False

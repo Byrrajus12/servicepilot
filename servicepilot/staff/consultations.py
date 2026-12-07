@@ -95,6 +95,43 @@ def consultation_still_relevant():
     return or_(Consultation.status.in_(("open", "answered")), and_(Consultation.status == "resolved", unsettled))
 
 
+def with_followup(query, *, provider: str | None = None):
+    delivery_join = [
+        SMSDelivery.tenant_id == AgentExecution.tenant_id, SMSDelivery.conversation_id == AgentExecution.conversation_id,
+        SMSDelivery.id == AgentExecution.reply_id,
+    ]
+    if provider:
+        delivery_join.append(SMSDelivery.provider == provider)
+    return query.add_columns(AgentExecution.status, AgentExecution.next_attempt_at, SMSDelivery.status).outerjoin_from(
+        Consultation, AgentExecution, and_(
+            AgentExecution.tenant_id == Consultation.tenant_id,
+            AgentExecution.conversation_id == Consultation.conversation_id,
+            AgentExecution.id == Consultation.id, AgentExecution.resume_source_id == Consultation.inbound_id,
+        ),
+    ).outerjoin_from(AgentExecution, SMSDelivery, and_(*delivery_join))
+
+
+def followup_status(consultation, execution_status, retry, delivery_status):
+    if not consultation.answered_by or consultation.status not in {"answered", "resolved"}:
+        return None
+    return delivery_status or ("pending" if retry or execution_status in {"pending", "running"} else "failed")
+
+
+async def resolve_delivered_followup(session: AsyncSession, delivery: SMSDelivery, now: datetime) -> None:
+    if delivery.status != "delivered" or delivery.inbound_guard_id is None:
+        return
+    linked = select(AgentExecution.id).where(
+        AgentExecution.tenant_id == delivery.tenant_id, AgentExecution.conversation_id == delivery.conversation_id,
+        AgentExecution.reply_id == delivery.id, AgentExecution.resume_source_id == delivery.inbound_guard_id,
+        AgentExecution.status == "completed",
+    )
+    await session.execute(update(Consultation).where(
+        Consultation.tenant_id == delivery.tenant_id, Consultation.conversation_id == delivery.conversation_id,
+        Consultation.id.in_(linked), Consultation.status == "answered",
+        Consultation.ownership_version == delivery.ai_ownership_version,
+    ).values(status="resolved", resolved_at=now, updated_at=now))
+
+
 async def enqueue_answer(
     session: AsyncSession, consultation: Consultation, employee_id: UUID, public_fact: str, now: datetime,
 ) -> None:
