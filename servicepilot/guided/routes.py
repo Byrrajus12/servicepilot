@@ -14,10 +14,11 @@ from servicepilot.conversations.schemas import InboundSMS
 from servicepilot.customers.models import Customer
 from servicepilot.guided.journey import current_journey, journey_state, owner_key
 from servicepilot.guided.models import APPOINTMENT_JOURNEY, DemoAppointmentJourney, DemoRun, DemoVisit
+from servicepilot.guided.referrals import REFERRAL_PATTERN, record_opening
 from servicepilot.guided.scenarios import JOURNEY_COPY, SCENARIOS, provision, state
 from servicepilot.guided.session import (
     Transaction, authorized_visit, browser_token, credential_digest, current_run_query,
-    delete_cookie, expired, find_visit, require_idle, set_cookie, take_turn, take_write,
+    delete_cookie, expired, find_visit, require_idle, require_origin, set_cookie, take_turn, take_write,
 )
 from servicepilot.sms.ingest import ingest_sms, sms_control
 from servicepilot.sms.policy import consent_for
@@ -37,6 +38,10 @@ class Input(BaseModel):
 
 class Start(Input):
     invite: str = Field(default="", max_length=256)
+
+
+class Opening(Input):
+    referral: str = Field(min_length=1, max_length=32, pattern=REFERRAL_PATTERN)
 
 
 class Generation(Input):
@@ -118,6 +123,15 @@ async def start_session(body: Start, session: Transaction, request: Request):
     await session.flush()
     logger.info("Guided demo session created")
     return await summary(session, visit)
+
+
+@router.post("/opening", status_code=204)
+async def opening(body: Opening, request: Request):
+    settings = require_origin(request)
+    token = browser_token(request)
+    if token is not None:
+        async with request.app.state.session_factory.begin() as session:
+            await record_opening(session, settings, token, body.referral)
 
 
 @router.delete("/session", status_code=204)

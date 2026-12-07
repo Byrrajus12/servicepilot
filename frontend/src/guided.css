@@ -9,6 +9,7 @@
 .guided-back { color: var(--blue-text); display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
 .guided-back:hover { text-decoration: underline; }
 .guided-notice { display: grid; justify-items: start; gap: 10px; }
+.guided-privacy { color: var(--muted); font-size: 12px; margin-top: 14px; }
 .guided-invite { max-width: 300px; margin-block: 10px 20px; }
 .guided-entry { max-width: 1020px; margin-inline: auto; padding: 44px 24px; }
 .guided-entry-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 20px; }

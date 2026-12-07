@@ -24,6 +24,14 @@ class DemoVisit(Record, Base):
     writes: Mapped[int] = mapped_column(server_default="0")
 
 
+class DemoReferralOpening(Base):
+    __tablename__ = "demo_referral_openings"
+
+    browser_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    referral: Mapped[str] = mapped_column(String(32), primary_key=True, index=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.clock_timestamp(), index=True)
+
+
 class DemoRun(TenantOwned, Base):
     __tablename__ = "demo_runs"
     __table_args__ = (

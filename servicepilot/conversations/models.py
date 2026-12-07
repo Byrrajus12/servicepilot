@@ -98,6 +98,7 @@ class Message(TenantOwned, Base):
     body: Mapped[str] = mapped_column(Text)
     provider: Mapped[str] = mapped_column(String(100), server_default="legacy")
     external_message_id: Mapped[str | None] = mapped_column(String(255))
+    guided_stage: Mapped[str | None] = mapped_column(String(32))
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp(),
     )

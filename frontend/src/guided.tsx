@@ -12,6 +12,12 @@ import './guided.css'
 
 const ROOT = '/guided'
 const CATALOG = ROOT + '/catalog'
+const REFERRAL_STORAGE = 'servicepilot-guided-referral'
+const privacy = 'Demo interactions may be logged for evaluation and troubleshooting. Please use fictional information.'
+
+function storedReferral() {
+  try { return sessionStorage.getItem(REFERRAL_STORAGE) } catch { return null }
+}
 const categories = [
   { name: 'Service appointments', icon: CalendarDays, description: 'Follow a service visit from maintenance reminder to cancellation.' },
   { name: 'Customer relationships', icon: UsersRound, description: 'Update vehicle ownership or service preferences.' },
@@ -69,6 +75,7 @@ export function Guided() {
   const navigate = useNavigate()
   const client = useQueryClient()
   const drafts = useRef(new Map<string, string>())
+  const observedReferrals = useRef(new Set<string>())
   const [invite, setInvite] = useState('')
   const [mobile, setMobile] = useState<'customer' | 'records'>('customer')
   const layout = useRef<HTMLElement>(null)
@@ -85,6 +92,14 @@ export function Guided() {
   useEffect(() => {
     if (!key) void refreshCatalog()
   }, [key, refreshCatalog])
+  const referral = new URLSearchParams(location.search).get('ref') ?? storedReferral()
+  useEffect(() => {
+    if (!catalog.isSuccess || !referral || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(referral) ||
+      observedReferrals.current.has(referral)) return
+    try { sessionStorage.setItem(REFERRAL_STORAGE, referral) } catch { /* The browser may restrict storage. */ }
+    observedReferrals.current.add(referral)
+    void change(ROOT + '/opening', 'POST', { referral }).catch(() => observedReferrals.current.delete(referral))
+  }, [catalog.isSuccess, catalog.dataUpdatedAt, referral])
   const selected = catalog.data?.scenarios.find(scenario => scenario.id === key)
   const walkthrough = new URLSearchParams(location.search).get('walkthrough') === '1'
   const connected = walkthrough && appointmentStages.includes(key ?? '')
@@ -147,6 +162,7 @@ export function Guided() {
       if (action === 'end') {
         drafts.current.clear()
         client.removeQueries({ predicate: query => String(query.queryKey[0]).startsWith(ROOT + '/scenarios/') })
+        observedReferrals.current.clear()
         await client.invalidateQueries({ queryKey: [CATALOG] })
         navigate('/experience')
       }
@@ -233,6 +249,7 @@ export function Guided() {
           </div>
         </section>)}
       </div>
+      <p className="guided-privacy">{privacy}</p>
     </div>}
     {selected && !expired && (!current.data ? <div className="guided-entry guided-notice">
       <Link className="guided-back" to="/experience"><ArrowLeft size={16} /> All scenarios</Link>
@@ -242,6 +259,7 @@ export function Guided() {
       </label>}
       {error && <Problem error={error} compact />}
       <button className="button primary" disabled={busy} onClick={() => start.mutate({ id: selected.id })}>Start scenario <ArrowRight size={16} /></button>
+      <p className="guided-privacy">{privacy}</p>
     </div> : <div className="guided-scenario">
       <div className="guided-scenario-nav">
         <Link className="guided-back" to="/experience"><ArrowLeft size={16} /> Scenarios</Link>
@@ -313,6 +331,7 @@ export function Guided() {
           </button> : <Link className="button secondary" to="/experience">All scenarios <ArrowRight size={16} /></Link>}
         </div>
       </div>
+      <p className="guided-privacy">{privacy}</p>
     </div>)}
   </main>
 }
