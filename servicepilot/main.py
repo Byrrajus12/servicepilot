@@ -16,6 +16,7 @@ from servicepilot.conversations.routes import router as sms_simulation_router
 from servicepilot.db.session import build_engine, build_session_factory
 from servicepilot.lifecycle.feedback import router as feedback_router
 from servicepilot.sms.routes import router as twilio_router
+from servicepilot.staff.hub import router as hub_router
 from servicepilot.staff.routes import router as staff_router
 
 
@@ -41,6 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(sms_simulation_router)
     app.include_router(twilio_router)
     app.include_router(staff_router)
+    app.include_router(hub_router)
 
     @app.middleware("http")
     async def prevent_staff_caching(request: Request, call_next):

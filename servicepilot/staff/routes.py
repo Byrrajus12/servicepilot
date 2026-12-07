@@ -1,4 +1,6 @@
 from datetime import date, datetime
+from hashlib import sha256
+from json import dumps
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -285,11 +287,34 @@ async def change_employee(employee_id: UUID, body: EmployeeState, tx: EmployeeTr
     return employee_view(target)
 
 
+def service_settings_view(dealer: Tenant) -> ServiceSettings:
+    return ServiceSettings(
+        services=sorted(dealer.service_catalog.values(), key=lambda entry: entry["name"].casefold()),
+        policies=dealer.service_policies, closed_dates=sorted(dealer.closed_dates),
+    )
+
+
+def settings_revision(settings: ServiceSettings) -> str:
+    return sha256(dumps(settings.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+
+
+@router.get("/service-settings")
+async def get_service_information(tx: EmployeeTransaction) -> dict:
+    session, employee, _ = tx
+    require_manager(employee)
+    settings = service_settings_view(await session.get_one(Tenant, employee.tenant_id))
+    return settings.model_dump() | {"revision": settings_revision(settings)}
+
+
 @router.put("/service-settings")
-async def set_service_information(body: ServiceSettings, tx: EmployeeTransaction) -> ServiceSettings:
+async def set_service_information(body: ServiceSettings, tx: EmployeeTransaction, request: Request) -> ServiceSettings:
     session, employee, _ = tx
     require_manager(employee)
     dealer = await session.get_one(Tenant, employee.tenant_id, with_for_update=True)
+    if (revision := request.headers.get("if-match")) is not None and revision != settings_revision(
+        service_settings_view(dealer),
+    ):
+        raise HTTPException(409, "Service settings changed. Reload the latest values before saving.")
     dealer.service_catalog = {entry.name.casefold(): entry.model_dump() for entry in body.services}
     dealer.service_settings_managed = True
     dealer.service_policies = body.policies
@@ -445,7 +470,7 @@ def audit_owner(session: AsyncSession, conversation: Conversation, employee: Emp
     session.add(OwnershipEvent(
         tenant_id=employee.tenant_id, conversation_id=conversation.id, employee_id=employee.id,
         previous_owner=previous_owner, owner=conversation.owner, assigned_id=conversation.assigned_employee_id,
-        ownership_version=conversation.ownership_version,
+        ownership_version=conversation.ownership_version, created_at=conversation.updated_at,
     ))
 
 

@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     dealership_api_keys: dict[str, SecretStr] = Field(default_factory=dict)
     enable_sms_simulation: bool = False
     staff_browser_origin: str | None = None
+    enable_staff_sms_demo: bool = False
     enable_guided_demo: bool = False
     public_demo: bool = False
     demo_invite_code: SecretStr | None = None
