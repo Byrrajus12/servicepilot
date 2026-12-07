@@ -69,10 +69,10 @@ export function inDay(at: string, timezone: string) {
 export function ThreadLink({ id, children = 'View conversation' }: { id: string; children?: ReactNode }) {
   return <Link className="text-link" to={'/inbox/' + id}>{children}</Link>
 }
-export function Composer({ title, placeholder, action, limit = 1600, busy, onSubmit, children, draft, onDraft, focus, enterToSend, compactSend }: {
+export function Composer({ title, placeholder, action, limit = 1600, busy, onSubmit, children, draft, onDraft, focus, enterToSend, compactSend, guidedAction }: {
   title: string; placeholder: string; action: string; limit?: number; busy: boolean
   onSubmit: (body: string) => Promise<unknown>; children?: ReactNode
-  draft?: string; onDraft?: (value: string, submitted?: string) => void; focus?: boolean; enterToSend?: boolean; compactSend?: boolean
+  draft?: string; onDraft?: (value: string, submitted?: string) => void; focus?: boolean; enterToSend?: boolean; compactSend?: boolean; guidedAction?: string
 }) {
   const [local, setLocal] = useState('')
   const body = draft ?? local
@@ -95,13 +95,15 @@ export function Composer({ title, placeholder, action, limit = 1600, busy, onSub
   }
   return <form className="composer" onSubmit={submit}>
     <label><span className="sr-only">{title}</span><textarea ref={field} rows={2} placeholder={placeholder} maxLength={limit} value={body} readOnly={busy}
+      data-guided-action={body.trim() ? undefined : guidedAction}
       onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false }}
       onKeyDown={event => {
         if (!enterToSend || event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || composing.current) return
         event.preventDefault()
         if (!event.repeat && !busy && !locked.current && body.trim()) event.currentTarget.form?.requestSubmit()
       }} onChange={event => setBody(event.target.value)} /></label>
-    <div className="composer-bar">{children}<button className="button primary" aria-label={compactSend ? action : undefined} disabled={busy || !body.trim()}>
+    <div className="composer-bar">{children}<button className="button primary" aria-label={compactSend ? action : undefined} disabled={busy || !body.trim()}
+      data-guided-action={body.trim() ? guidedAction : undefined}>
       {compactSend ? <ArrowUp size={20} aria-hidden="true" /> : busy ? 'Submitting…' : action}
     </button></div>
   </form>

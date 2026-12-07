@@ -894,3 +894,16 @@ input, textarea, select, .searchbox { caret-color: var(--focus); }
   .button, .icon-button, .queue-views button { transition: none; }
   .advisor-typing-dots i { animation: none; }
 }
+/* The attribute stays stable across background refreshes. */
+[data-guided-action] {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+[data-guided-action]:focus-visible { outline-offset: 4px; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-guided-action] { animation: guided-halo 1.4s ease-out 3; }
+}
+@keyframes guided-halo {
+  from { box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 40%, transparent); }
+  to { box-shadow: 0 0 0 7px transparent; }
+}

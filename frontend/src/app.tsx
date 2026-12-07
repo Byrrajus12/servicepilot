@@ -231,7 +231,8 @@ function Shell({ context }: { context: WorkspaceContext }) {
         }}>{collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}</button>
         {section === 'Inbox' && <span className="mobile-section">Inbox</span>}
         <div className="topbar-actions">
-          {guidedWorkspace() && <a className="button secondary" href={guidedWorkspace() ?? '/experience'}><Smartphone size={16} /> Back to demo</a>}
+          {guidedWorkspace() && <a className="button secondary" href={guidedWorkspace() ?? '/experience'}
+            data-guided-action={section !== 'Inbox' ? 'return' : undefined}><Smartphone size={16} /> Back to demo</a>}
           {!!stats.data?.open_consultations && <NavLink className="attention-link" to="/inbox?filter=attention" aria-label={stats.data.open_consultations + ' open consultations'}><CircleAlert size={15} /><strong>{stats.data.open_consultations}</strong><span>Needs input</span></NavLink>}
           <ThemeButton />
         </div>

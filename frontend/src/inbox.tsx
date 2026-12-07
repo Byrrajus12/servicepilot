@@ -6,7 +6,7 @@ import { api, change, chronological, guidedWorkspace, HUB, STAFF, unique, useHis
 import { useWorkspace } from './app'
 import { outreachNames } from './lifecycle'
 import { canAnswerConsultation, staffFollowupFailed, useConsultationAnswer } from './consultations'
-import { CollaborationGuide } from './guided-progress'
+import { CollaborationGuide, collaborationAction } from './guided-progress'
 import type { CollaborationRecords } from './guided-progress'
 import type { AgendaItem, Consultation, Employee, InboxFilter, InboxItem, Owner, Thread, ThreadDetail, TimelineItem, TimelinePage } from './types'
 import { Avatar, Badge, Busy, Composer, Empty, inDay, label, LoadMore, localDay, Problem, SearchBox, HistoryScroller, stamp, timeOnly, useSearch, VehicleName } from './ui'
@@ -158,15 +158,19 @@ function ThreadView({ id, entry, employees, inboxPath, moreEmployees }: { id: st
   const open = consultations.filter(item => item.status === 'open')
   const eligible = open.filter(item => canAnswerConsultation(item, profile, data.owner === 'ai' && data.status === 'open'))
   const guidedAnswer = guidedScenario === 'consultation' ? eligible.find(item => item.id === search.get('answer')) : undefined
-  const activeComposer = composer ?? (humanComposer ? 'sms' : eligible.length ? 'answer' : 'note')
-  const request = requestId ? consults.get(requestId) : guidedAnswer ?? eligible[0]
   const guideRecords = guidance.data?.records.conversation_id === id ? guidance.data.records : undefined
+  const takeover = guidedScenario === 'takeover' && (!guidance.data || !!guideRecords)
+  const activeComposer = composer ?? (humanComposer ? 'sms' : eligible.length && !takeover ? 'answer' : 'note')
+  const request = requestId ? consults.get(requestId) : guidedAnswer ?? eligible[0]
   const currentRequest = open.find(item => item.id === request?.id) ?? open[0] ??
     guideRecords?.consultations?.find(item => item.status === 'open' && (!item.id || !consults.has(item.id)))
   const actionableRequest = eligible.find(item => item.id === currentRequest?.id)
-  const takeover = guidedScenario === 'takeover' && (!guidance.data || !!guideRecords)
-  const showStaffRequest = currentRequest && !(takeover && data.owner === 'human')
+  const showStaffRequest = currentRequest && !takeover
   const awaitingEmployeeSMS = takeover && data.owner === 'human' && guideRecords?.employee_sms_status !== 'delivered'
+  const guideComplete = !!guidedScenario && guidance.data?.session.progress[guidedScenario] === 'completed'
+  const action = guidedScenario && (takeover || (guidedScenario === 'consultation' && !!guideRecords))
+    ? collaborationAction(guidedScenario, { ...guideRecords, owner: data.owner,
+      consultations: currentRequest ? [currentRequest] : guideRecords?.consultations }, guideComplete) : undefined
   const answering = activeComposer === 'answer' && request && eligible.some(item => item.id === request.id)
   const editing = activeComposer === 'note' ? allowed : activeComposer === 'sms' ? humanComposer : answering
   const smsDraft = drafts.has(id + '/sms')
@@ -199,6 +203,7 @@ function ThreadView({ id, entry, employees, inboxPath, moreEmployees }: { id: st
             {data.status !== 'closed' && <small>{data.owner === 'ai' ? 'AI handles replies' : 'AI replies are paused'}</small>}</div>
         </div>
         {allowed && <button className={'button ownership-action ' + (takeover && !awaitingEmployeeSMS ? 'primary' : 'secondary')}
+          data-guided-action={action === 'takeover' || action === 'return-ai' ? action : undefined}
           disabled={ownership.isPending || busy || awaitingEmployeeSMS} onClick={() => {
           setFeedback('')
           ownership.mutate({ owner: data.owner === 'ai' ? 'human' : 'ai', version: data.ownership_version }, {
@@ -245,19 +250,20 @@ function ThreadView({ id, entry, employees, inboxPath, moreEmployees }: { id: st
         {showStaffRequest && <CollaborationGuide scenario={takeover ? 'takeover' : 'consultation'} records={{ consultations: [currentRequest] }} complete={false} workspace
           action={activeComposer !== 'answer' && actionableRequest
             ? <button type="button" className="text-link" disabled={busy} onClick={() => startAnswer(actionableRequest)}>Write approved answer</button> : undefined} />}
-        {!showStaffRequest && guidedScenario && guideRecords && <CollaborationGuide scenario={guidedScenario}
-          records={{ ...guideRecords, owner: data.owner, consultations: guideRecords.consultations?.filter(item => item.status !== 'open') }}
-          complete={guidance.data?.session.progress[guidedScenario] === 'completed'} workspace
-          action={(guidance.data?.session.progress[guidedScenario] === 'completed' ||
-            (guidedScenario === 'consultation' && guideRecords.consultations?.some(item => ['answered', 'resolved'].includes(item.status))))
-            ? <a className="text-link" href={guidedBack ?? '/experience'}>Return to customer conversation</a> : undefined} />}
+        {!showStaffRequest && guidedScenario && (takeover || guideRecords) && <CollaborationGuide scenario={guidedScenario}
+          records={{ ...guideRecords, owner: data.owner }} complete={guideComplete} workspace
+          action={action === 'return'
+            ? <a className="text-link" data-guided-action="return" href={guidedBack ?? '/experience'}>Return to customer conversation</a> : undefined} />}
         {formError && <Problem error={formError} compact />}
         {answer.error && <Problem error={answer.error} compact />}
         {feedback && <div className="inline-success" role="status">{feedback}</div>}
         <div className="composer-tabs" aria-label="Message type">
-          {(humanComposer || smsDraft) && <button aria-pressed={activeComposer === 'sms'} disabled={busy} onClick={() => setComposer('sms')}><MessageSquare size={16} />Customer SMS</button>}
+          {(humanComposer || smsDraft) && <button aria-pressed={activeComposer === 'sms'} disabled={busy}
+            data-guided-action={action === 'employee-sms' && activeComposer !== 'sms' ? action : undefined}
+            onClick={() => setComposer('sms')}><MessageSquare size={16} />Customer SMS</button>}
           {(allowed || drafts.has(id + '/note')) && <button aria-pressed={activeComposer === 'note'} disabled={busy} onClick={() => setComposer('note')}><LockKeyhole size={15} />Private note</button>}
-          {(eligible.length > 0 || activeComposer === 'answer') && <button aria-pressed={activeComposer === 'answer'} disabled={busy} onClick={() => {
+          {(eligible.length > 0 || activeComposer === 'answer') && <button aria-pressed={activeComposer === 'answer'} disabled={busy}
+            data-guided-action={action === 'answer' && (!answering || !draft) ? action : undefined} onClick={() => {
             const selected = eligible.find(item => item.id === requestId) ?? eligible[0]
             if (selected) startAnswer(selected)
           }}><Bot size={16} />Answer AI request{eligible.length > 1 && ' (' + eligible.length + ')'}</button>}
@@ -273,7 +279,9 @@ function ThreadView({ id, entry, employees, inboxPath, moreEmployees }: { id: st
           title={activeComposer === 'answer' ? 'Approved answer' : activeComposer === 'note' ? 'Private note' : 'Customer reply'}
           action={activeComposer === 'answer' ? 'Submit approved answer' : activeComposer === 'note' ? 'Add note' : 'Send SMS'}
           placeholder={activeComposer === 'answer' ? 'Enter a fact approved for this customer' : activeComposer === 'note' ? 'Write a note for your team' : 'Write a reply to the customer'}
-          limit={activeComposer === 'answer' ? 500 : 1600} busy={busy} focus={(activeComposer === 'answer' && (!!composer || !!guidedAnswer)) || (takeover && activeComposer === 'sms')}
+          limit={activeComposer === 'answer' ? 500 : 1600} busy={busy} focus={activeComposer === 'answer' && !!composer}
+          guidedAction={action === 'employee-sms' && activeComposer === 'sms' ? action :
+            action === 'answer' && activeComposer === 'answer' && draft ? action : undefined}
           draft={draft} onDraft={(value, submitted) => {
             if (submitted !== undefined && drafts.get(draftKey) !== submitted) return
             if (value.trim()) drafts.set(draftKey, value)

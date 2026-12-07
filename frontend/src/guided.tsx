@@ -188,6 +188,9 @@ export function Guided() {
   const progress = effectiveProgress(session)
   const activeProgress = connected ? session?.walkthrough?.progress : session?.progress
   const status = selected ? activeProgress?.[selected.id] : undefined
+  const awaitingWorkspace = key === 'takeover' ? status !== 'completed'
+    : current.data?.records.consultations?.some(item => item.status === 'open')
+  const recommendNext = status === 'completed' && !awaitingWorkspace
   const journeyAppointment = current.data?.records.appointments.find(item => item.id && item.id === current.data?.records.journey_appointment_id)
   const suggestion = connected && journeyAppointment && key === 'reschedule'
     ? 'Can we move my ' + journeyAppointment.service_type + ' to Friday afternoon?'
@@ -296,8 +299,8 @@ export function Guided() {
             <CollaborationGuide scenario={selected.id} records={current.data.records} complete={status === 'completed'} />
             {status !== 'completed' && !['takeover', 'consultation'].includes(selected.id) && !current.data.records.journey_unavailable &&
               <p className="guided-instruction">{connected ? selected.journey_copy?.instruction ?? selected.instruction : selected.instruction}</p>}
-            <button type="button" className={'button ' + (current.data.records.consultations?.some(item => item.status === 'open') ||
-              (selected.id === 'takeover' && status !== 'completed') ? 'primary' : 'subtle')} disabled={busy}
+            <button type="button" className={'button ' + (awaitingWorkspace ? 'primary' : 'subtle')} disabled={busy}
+              data-guided-action={awaitingWorkspace ? 'workspace' : undefined}
               onClick={() => operation.mutate('workspace')}>Open employee workspace <ExternalLink size={14} /></button>
           </div>
           <section className="guided-records" aria-label="Business records">
@@ -311,6 +314,7 @@ export function Guided() {
             drafts={drafts.current} draftKey={connected ? 'journey/' + current.data.generation : undefined}
             suggestion={connected && status === 'completed' && ['book', 'reschedule', 'cancel'].includes(selected.id)
               ? undefined : suggestion ?? undefined}
+            suggestAction={!awaitingWorkspace && status !== 'completed'}
             canSend={!current.data.records.journey_unavailable}
             outreachReady={connected ? current.data.records.outreach?.status === 'delivered' || status === 'completed' : undefined}
             awaitOutreach={['appointment-reminder', 'maintenance-reminder', 'sold-vehicle', 'relocation', 'web-feedback', 'sms-feedback'].includes(selected.id)} />
@@ -323,12 +327,13 @@ export function Guided() {
         </button>
         <div className="guided-actions">
           {status !== 'completed' && <button type="button" className="button subtle" disabled={busy} onClick={() => operation.mutate('skip')}>Skip scenario</button>}
-          {next ? <button type="button" className={'button ' + (status === 'completed' && !current.data.records.consultations?.some(item => item.status === 'open') ? 'primary' : 'secondary')}
+          {next ? <button type="button" className={'button ' + (recommendNext ? 'primary' : 'secondary')}
+            data-guided-action={recommendNext ? 'next' : undefined}
             disabled={busy} onClick={() => start.mutate({ id: next.id, advance: true })}>
             {!connectedReminder && (walkthrough && appointmentStages.includes(next.id)
               ? session?.walkthrough?.progress[next.id] : session?.progress[next.id]) === 'completed'
               ? 'Review completed step' : 'Next scenario'} <ArrowRight size={16} />
-          </button> : <Link className="button secondary" to="/experience">All scenarios <ArrowRight size={16} /></Link>}
+          </button> : <Link className="button secondary" data-guided-action={recommendNext ? 'next' : undefined} to="/experience">All scenarios <ArrowRight size={16} /></Link>}
         </div>
       </div>
       <p className="guided-privacy">{privacy}</p>
