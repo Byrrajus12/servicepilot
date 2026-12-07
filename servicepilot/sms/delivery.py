@@ -12,6 +12,7 @@ from servicepilot.config import Settings
 from servicepilot.conversations.context import current_identity
 from servicepilot.conversations.models import Conversation, Message
 from servicepilot.conversations.pending import pending_proposal
+from servicepilot.guided.session import work_allowed
 from servicepilot.lifecycle.models import Outreach
 from servicepilot.lifecycle.outreach import dispatch_reason
 from servicepilot.sms.fence import delivery_fence
@@ -105,6 +106,7 @@ async def _claim_delivery(
             (SMSDelivery.status == "sending") & (SMSDelivery.lease_expires_at <= func.now()),
         ),
         no_earlier_work,
+        work_allowed(SMSDelivery.tenant_id, demo_only=settings.public_demo),
         or_(
             SMSDelivery.inbound_guard_id.is_(None),
             ~unfinished_customer_turn(
@@ -222,7 +224,7 @@ async def deliver_next(
                     or_(SMSDelivery.inbound_guard_id.is_(None), ~waiting & relevant),
                 )
             mark_submission = update(SMSDelivery).where(
-                *attempt_row, *eligibility,
+                *attempt_row, *eligibility, work_allowed(tenant_id, demo_only=settings.public_demo),
             ).values(submission_started=True).returning(SMSDelivery.id)
             if outreach_id is None:
                 submission = await connection.scalar(mark_submission)

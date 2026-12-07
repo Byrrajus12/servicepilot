@@ -31,6 +31,7 @@ from servicepilot.conversations.pending import (
     HANDOFF, AppointmentActionResult, ConditionalRequest, PublishedProposal, pending_proposal, retire_pending,
 )
 from servicepilot.conversations.schemas import InboundResult
+from servicepilot.guided.session import work_allowed
 from servicepilot.lifecycle.customer import advisor_lifecycle
 from servicepilot.sms.delivery import enqueue_reply
 from servicepilot.sms.policy import consent_for, is_suppressed, twilio_route_matches
@@ -526,7 +527,7 @@ async def process_next(sessions: async_sessionmaker[AsyncSession], settings: Set
             .join(Message, Message.id == AgentExecution.source_message_id)
             .join(Conversation, Conversation.id == AgentExecution.conversation_id)
             .where(
-                Conversation.owner == "ai",
+                Conversation.owner == "ai", work_allowed(AgentExecution.tenant_id, demo_only=settings.public_demo),
                 or_(
                     AgentExecution.status == "pending",
                     AgentExecution.next_attempt_at <= func.now(),

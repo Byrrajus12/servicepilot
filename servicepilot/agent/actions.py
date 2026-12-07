@@ -13,13 +13,14 @@ from servicepilot.conversations.pending import (
     HANDOFF, PROPOSAL_TTL, ActionOutcome, ActionType, AppointmentActionResult, Proposal, ProposalDecision,
     PublishedProposal, pending_proposal, retire_pending,
 )
+from servicepilot.guided.session import work_allowed
 from servicepilot.integrations.mock_dms import MockDMSAdapter
 from servicepilot.sms.models import SMSDelivery
 
 
 async def lock_conversation(session: AsyncSession, tenant_id: UUID, conversation_id: UUID) -> Conversation | None:
     return await session.scalar(select(Conversation).where(
-        Conversation.tenant_id == tenant_id, Conversation.id == conversation_id,
+        Conversation.tenant_id == tenant_id, Conversation.id == conversation_id, work_allowed(tenant_id),
     ).with_for_update().execution_options(populate_existing=True))
 
 
