@@ -75,7 +75,14 @@ services:
         condition: service_completed_successfully
     stop_grace_period: 155s
     healthcheck:
-      test: [CMD, python, -m, servicepilot.worker, --health]
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          from os import getenv; from pathlib import Path; from tempfile import gettempdir; from time import time;
+          path = Path(getenv('WORKER_HEARTBEAT_FILE') or Path(gettempdir()) / 'servicepilot-worker.heartbeat');
+          raise SystemExit(0 if path.is_file() and time() - path.stat().st_mtime < 180 else 1)
       interval: 10s
       timeout: 5s
       retries: 6
