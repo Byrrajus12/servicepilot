@@ -7,4 +7,5 @@ afterEach(() => {
   setBrowserEmployee(null)
   vi.unstubAllGlobals()
   localStorage.clear()
+  sessionStorage.clear()
 })

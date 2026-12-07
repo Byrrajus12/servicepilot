@@ -24,10 +24,11 @@ from servicepilot.config import SIMULATED_RECIPIENT, Settings
 from servicepilot.conversations.models import Conversation, Message
 from servicepilot.customers.models import Customer
 from servicepilot.db.session import build_session_factory
-from servicepilot.guided.cleanup import cleanup
-from servicepilot.guided.models import APPOINTMENT_STAGES, DemoAppointmentJourney, DemoRun, DemoVisit
+from servicepilot.guided.cleanup import cleanup, maintenance_status
+from servicepilot.guided.models import APPOINTMENT_STAGES, DemoAppointmentJourney, DemoReferralOpening, DemoRun, DemoVisit
+from servicepilot.guided.report import human, inspect, recent, redact
 from servicepilot.guided.scenarios import SCENARIOS, future_slot
-from servicepilot.guided.session import cookie_name, require_idle, work_allowed
+from servicepilot.guided.session import cookie_name, credential_digest, require_idle, work_allowed
 from servicepilot.integrations.mock_dms import MockDMSAdapter
 from servicepilot.lifecycle.customer import report_former_vehicle, report_relationship
 from servicepilot.lifecycle.feedback import DEFINITIONS, submit
@@ -127,6 +128,12 @@ async def test_public_api_blocks_development_routes_and_untrusted_origin():
             assert (await browser.get(path)).status_code == 404
         result = await browser.post("/guided/session", headers={"Origin": "https://other.example.com"}, json={})
         assert result.status_code == 403
+        result = await browser.post("/guided/opening", headers={"Origin": settings.feedback_origin},
+                                    json={"referral": "person@example.com"})
+        assert result.status_code == 422 and "person@example.com" not in result.text
+        result = await browser.post("/guided/opening", headers={"Origin": settings.feedback_origin},
+                                    json={"referral": "demo01"})
+        assert result.status_code == 204
         assert (await browser.get("/staff/me")).status_code == 401
 
 
@@ -151,10 +158,11 @@ async def test_journey_outreach_scope_compiles(immediate):
 
 
 @pytest.fixture
-def guided(migrated_database):
+def guided(isolated_migrated_database):
     settings = config()
     app = create_app(settings)
-    sessions = build_session_factory(migrated_database)
+    # Requests and workers commit across connections. Keep their data scoped to this test.
+    sessions = build_session_factory(isolated_migrated_database)
     app.state.session_factory = sessions
 
     @asynccontextmanager
@@ -519,7 +527,7 @@ async def test_concurrent_provisioning_isolation_and_reset(guided):
                                   .values(expires_at=func.now() - timedelta(days=2)))
         assert (await first.post(SCENARIO + "book/start")).status_code == 410
         async with sessions.begin() as session:
-            deleted, _ = await cleanup(session, settings, 100)
+            deleted, _, _ = await cleanup(session, settings, 100)
             assert deleted == 2
             assert await session.get(Tenant, development)
             assert await session.get(DemoRun, UUID(second_id))
@@ -532,6 +540,113 @@ async def stage(browser, key, action="", **kwargs):
     result = await method(SCENARIO + key + action + WALKTHROUGH, **kwargs)
     assert result.is_success, result.text
     return result.json()
+
+
+async def test_opening_suggestion_uses_accepted_sms_and_connected_stage(guided):
+    _, sessions, client = guided
+    async with client() as browser:
+        await visit(browser)
+        takeover = await begin(browser, "takeover")
+        seeded = (await browser.get(f"{SCENARIO}takeover/{takeover}/messages")).json()
+        assert any(item["direction"] == "inbound" for item in seeded["items"])
+        assert seeded["customer_has_texted"] is False
+        generation = (await stage(browser, "book", "/start"))["generation"]
+        book = f"{SCENARIO}book/{generation}/messages{WALKTHROUGH}"
+        reminder = f"{SCENARIO}maintenance-reminder/{generation}/messages{WALKTHROUGH}"
+        assert (await browser.get(book)).json()["customer_has_texted"] is False
+        assert (await browser.post(book, json={"request_id": str(uuid4()), "body": "  "})).status_code == 422
+        assert (await browser.get(book)).json()["customer_has_texted"] is False
+        response = await browser.post(book, json={"request_id": str(uuid4()), "body": "STOP"})
+        assert response.status_code == 201, response.text
+        assert (await browser.get(book)).json()["customer_has_texted"] is True
+        await stage(browser, "maintenance-reminder", "/start")
+        shared = (await browser.get(reminder)).json()
+        assert any(item["body"] == "STOP" for item in shared["items"])
+        assert shared["customer_has_texted"] is False
+        # Messages migrated from 0013 retain their text and have no stage.
+        async with sessions.begin() as session:
+            await session.execute(update(Message).where(Message.id == UUID(response.json()["message_id"]))
+                                  .values(guided_stage=None))
+        assert (await browser.get(reminder)).json()["customer_has_texted"] is True
+        replacement = (await stage(browser, "maintenance-reminder", "/reset",
+                                   json={"generation": generation}))["generation"]
+        fresh = await browser.get(f"{SCENARIO}maintenance-reminder/{replacement}/messages{WALKTHROUGH}")
+        assert fresh.json()["customer_has_texted"] is False
+        await browser.delete("/guided/session")
+
+
+async def test_referrals_distinguish_opening_visit_and_interaction(guided):
+    settings, sessions, client = guided
+    referral = f"demo-{uuid4().hex[:10]}"
+    async with client() as browser, client() as ordinary:
+        await browser.get("/guided/catalog")
+        token = browser.cookies.get(cookie_name(settings))
+        opening = {"referral": referral}
+        for invalid in ("", "person@example.com", "UpperCase", "a" * 33):
+            res = await browser.post("/guided/opening", json={"referral": invalid})
+            assert res.status_code == 422
+            if invalid:
+                assert invalid not in res.text
+        assert (await browser.post("/guided/opening", headers={"Origin": "https://other.example.com"}, json=opening)).status_code == 403
+        for _ in range(2):
+            assert (await browser.post("/guided/opening", json=opening)).status_code == 204
+        async with sessions() as session:
+            assert await session.scalar(select(func.count()).select_from(DemoVisit)) == 0
+            now = await session.scalar(select(func.clock_timestamp()))
+            rows = await recent(session, now, referral, 10)
+            assert len(rows) == 1 and rows[0]["status"] == "opening only"
+            assert rows[0]["interaction"] is None and rows[0]["opened_at"]
+        await visit(browser)
+        await visit(ordinary)
+        async with sessions() as session:
+            now = await session.scalar(select(func.clock_timestamp()))
+            identified = (await recent(session, now, referral, 10))[0]
+            assert identified["status"] == "current" and identified["interaction"] == "none observed"
+            normal_id = await session.scalar(select(DemoVisit.id).where(
+                DemoVisit.credential == credential_digest(ordinary.cookies.get(cookie_name(settings))),
+            ))
+            assert (await inspect(session, now, normal_id))["referral"] is None
+        generation = await begin(browser, "book")
+        secret = "a" * 43
+        assert (await send(browser, "book", generation, f"Fictional https://demo.example.com/feedback#{secret}")).is_success
+        async with sessions() as session:
+            now = await session.scalar(select(func.clock_timestamp()))
+            row = await inspect(session, now, identified["visit_id"])
+            assert row["interaction"] == "observed" and row["customer_messages"] == 1
+            assert row["scenarios_recorded"] == ["book"] and row["last_activity"]
+            assert row["runs"][0]["transcript"][0]["speaker"] == "customer"
+            assert row["runs"][0]["executions"][0]["status"] == "pending"
+            output = human([redact(row, [])], True)
+            assert "[redacted]" in output and secret not in output and token not in output
+            assert "browser-based" in output
+        await browser.delete("/guided/session")
+        await ordinary.delete("/guided/session")
+
+
+async def test_referral_retention_defers_for_active_visits_and_cleans_bounded_batches(session):
+    settings = config(demo_retention_hours=168)
+    now = await session.scalar(select(func.clock_timestamp()))
+    old, current = now - timedelta(days=8), now - timedelta(days=1)
+    visit = DemoVisit(credential=credential_digest(str(uuid4())), expires_at=now + timedelta(hours=1))
+    session.add(visit)
+    orphan = credential_digest(str(uuid4()))
+    active = (visit.credential, "active-demo")
+    session.add_all([
+        DemoReferralOpening(browser_digest=orphan, referral="old-demo", opened_at=old),
+        DemoReferralOpening(browser_digest=orphan, referral="recent-demo", opened_at=current),
+        DemoReferralOpening(browser_digest=active[0], referral=active[1], opened_at=old),
+    ])
+    await session.flush()
+    assert await maintenance_status(session, settings) == 4
+    assert (await cleanup(session, settings, 1))[2] == 1
+    assert await session.get(DemoReferralOpening, (orphan, "old-demo")) is None
+    assert await session.get(DemoReferralOpening, (orphan, "recent-demo"))
+    assert await session.get(DemoReferralOpening, active)
+    visit.expires_at = old
+    await session.flush()
+    assert (await cleanup(session, settings, 1))[2] == 1
+    assert await session.get(DemoReferralOpening, active) is None
+    assert await session.get(DemoVisit, visit.id) is None
 
 
 @pytest.mark.parametrize("during_reminders", [False, True])

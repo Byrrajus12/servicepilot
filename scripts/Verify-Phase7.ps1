@@ -3,7 +3,8 @@ param(
     [switch]$ConnectedBrowser,
     [switch]$LiveModel,
     [switch]$SkipRegression,
-    [switch]$SkipBrowser
+    [switch]$SkipBrowser,
+    [switch]$PublicBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +56,21 @@ Push-Location $root
 try {
     Invoke-Check 'Docker engine' { docker version }
     Invoke-Check 'Compose configuration' { docker compose config --quiet }
+    if ($PublicBuild) {
+        $publicEnv = New-TemporaryFile
+        try {
+            @('DEMO_HOST=demo.example.com', 'POSTGRES_PASSWORD=verification-only', 'OPENAI_API_KEY=verification-only') |
+                Set-Content -Encoding ascii -LiteralPath $publicEnv.FullName
+            Invoke-Check 'Public Compose configuration' {
+                docker compose --env-file $publicEnv.FullName -f compose.public.yml config --quiet
+            }
+            Invoke-Check 'Public Linux image build' {
+                docker compose --env-file $publicEnv.FullName -f compose.public.yml build api web
+            } -Requires 'Docker engine', 'Public Compose configuration'
+        } finally {
+            Remove-Item -LiteralPath $publicEnv.FullName
+        }
+    }
     Invoke-Check 'Database startup' { docker compose up -d --wait --wait-timeout 180 db } -Requires 'Docker engine', 'Compose configuration'
     Invoke-Check 'API and migrations startup' {
         docker compose up -d --build --wait --wait-timeout 180 api

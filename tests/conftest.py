@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -31,8 +32,8 @@ def database_settings() -> Settings:
     return Settings(database_url=url)
 
 
-@pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def migrated_database(database_settings: Settings) -> AsyncIterator[AsyncEngine]:
+@asynccontextmanager
+async def migrated_schema(database_settings: Settings) -> AsyncIterator[AsyncEngine]:
     schema = f"test_{uuid4().hex}"
     admin_engine = create_async_engine(database_settings.database_url, poolclass=NullPool)
     engine = create_async_engine(
@@ -60,6 +61,18 @@ async def migrated_database(database_settings: Settings) -> AsyncIterator[AsyncE
                 await connection.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
     finally:
         await admin_engine.dispose()
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def migrated_database(database_settings: Settings) -> AsyncIterator[AsyncEngine]:
+    async with migrated_schema(database_settings) as engine:
+        yield engine
+
+
+@pytest_asyncio.fixture
+async def isolated_migrated_database(database_settings: Settings) -> AsyncIterator[AsyncEngine]:
+    async with migrated_schema(database_settings) as engine:
+        yield engine
 
 
 @pytest_asyncio.fixture
