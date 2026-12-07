@@ -2,7 +2,7 @@ from re import fullmatch
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     database_url: str
     dealership_api_keys: dict[str, SecretStr] = Field(default_factory=dict)
     enable_sms_simulation: bool = False
+    staff_browser_origin: str | None = None
     enable_guided_demo: bool = False
     public_demo: bool = False
     demo_invite_code: SecretStr | None = None
@@ -30,6 +31,7 @@ class Settings(BaseSettings):
     demo_sessions_per_hour: int = Field(default=30, ge=1, le=500)
     demo_retained_runs: int = Field(default=1000, ge=11, le=10000)
     demo_retention_hours: int = Field(default=24, ge=1, le=168)
+    feedback_origin: str = "http://127.0.0.1:5173"
     openai_api_key: SecretStr | None = None
     agent_model: str = Field(default=DEFAULT_ADVISOR_MODEL, min_length=1, max_length=120)
     agent_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
@@ -47,6 +49,20 @@ class Settings(BaseSettings):
     twilio_auth_token: SecretStr | None = None
     twilio_number_routes: dict[str, str] = Field(default_factory=dict)
     sms_public_webhook_base_url: str | None = None
+
+    @field_validator("staff_browser_origin", "feedback_origin")
+    @classmethod
+    def validate_browser_origin(cls, origin: str | None, info: ValidationInfo) -> str | None:
+        if origin is None:
+            return None
+        url = urlsplit(origin)
+        if (
+            url.scheme not in ("http", "https") or not url.hostname or url.username or url.password
+            or origin != f"{url.scheme}://{url.netloc}"
+            or (url.scheme == "http" and url.hostname not in ("localhost", "127.0.0.1", "::1"))
+        ):
+            raise ValueError(f"{info.field_name.upper()} must be an HTTPS origin or a loopback HTTP origin")
+        return origin
 
     @model_validator(mode="after")
     def validate_twilio(self) -> "Settings":
