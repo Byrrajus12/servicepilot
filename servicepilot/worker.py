@@ -11,6 +11,7 @@ import httpx
 from servicepilot.agent.execution import process_next
 from servicepilot.config import Settings
 from servicepilot.db.session import build_engine, build_session_factory
+from servicepilot.lifecycle.outreach import process_outreach
 from servicepilot.sms.delivery import deliver_next
 from servicepilot.sms.transport import SimulationTransport, TwilioTransport
 
@@ -49,10 +50,15 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
             async def run_delivery() -> bool:
                 return await deliver_next(sessions, settings, transports)
 
+            async def run_outreach() -> bool:
+                return await process_outreach(sessions, settings)
+
             delivery_slots = min(2, settings.worker_concurrency)
             logger.info("SMS worker started with %d agent slots and %d delivery slots",
                         settings.worker_concurrency, delivery_slots)
             async with asyncio.TaskGroup() as tasks:
+                if settings.enable_sms_simulation and settings.sms_transport == "simulation":
+                    tasks.create_task(consume(run_outreach))
                 for _ in range(settings.worker_concurrency):
                     tasks.create_task(consume(run_agent))
                 for _ in range(delivery_slots):

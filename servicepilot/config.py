@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     demo_retained_runs: int = Field(default=1000, ge=11, le=10000)
     demo_retention_hours: int = Field(default=24, ge=1, le=168)
     feedback_origin: str = "http://127.0.0.1:5173"
+    appointment_reminder_hours: int = Field(default=24, ge=4, le=72)
+    outreach_start_hour: int = Field(default=9, ge=0, le=22)
+    outreach_end_hour: int = Field(default=18, ge=1, le=23)
     openai_api_key: SecretStr | None = None
     agent_model: str = Field(default=DEFAULT_ADVISOR_MODEL, min_length=1, max_length=120)
     agent_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
@@ -66,6 +69,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_twilio(self) -> "Settings":
+        if self.outreach_start_hour >= self.outreach_end_hour:
+            raise ValueError("Outreach end hour must follow the start hour")
         if self.sms_transport != "twilio":
             return self
         if not fullmatch(r"AC[0-9a-fA-F]{32}", self.twilio_account_sid or "") or not (

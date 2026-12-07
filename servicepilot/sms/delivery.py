@@ -12,6 +12,8 @@ from servicepilot.config import Settings
 from servicepilot.conversations.context import current_identity
 from servicepilot.conversations.models import Conversation, Message
 from servicepilot.conversations.pending import pending_proposal
+from servicepilot.lifecycle.models import Outreach
+from servicepilot.lifecycle.outreach import dispatch_reason
 from servicepilot.sms.fence import delivery_fence
 from servicepilot.sms.models import DeliveryStatus, SMSDelivery
 from servicepilot.sms.policy import consent_for, is_suppressed, twilio_channel, twilio_route_matches
@@ -88,7 +90,7 @@ def fail_delivery(row: SMSDelivery, code: str, *, status="failed") -> None:
 
 async def _claim_delivery(
     session: AsyncSession, settings: Settings, delivery_id: UUID | None,
-) -> tuple[OutboundSMS, str, int, UUID, UUID, int | None] | bool:
+) -> tuple[OutboundSMS, str, int, UUID, UUID, int | None, UUID | None] | bool:
     previous = aliased(SMSDelivery)
     no_earlier_work = ~exists(select(previous.id).where(
         previous.tenant_id == SMSDelivery.tenant_id, previous.conversation_id == SMSDelivery.conversation_id,
@@ -168,6 +170,9 @@ async def _claim_delivery(
             fail_delivery(row, "prompt_superseded")
             return True
     message = await session.get_one(Message, row.id)
+    outreach_id = await session.scalar(select(Outreach.id).where(
+        Outreach.tenant_id == row.tenant_id, Outreach.message_id == row.id,
+    ))
     row.status = "sending"
     row.submission_started = False
     row.attempts += 1
@@ -175,7 +180,7 @@ async def _claim_delivery(
     row.lease_expires_at = now + timedelta(seconds=SEND_TIMEOUT_SECONDS + 15)
     return (
         OutboundSMS(row.id, row.sender, row.recipient, message.body, min(300, remaining)),
-        row.provider, row.attempts, row.tenant_id, row.conversation_id, row.ai_ownership_version,
+        row.provider, row.attempts, row.tenant_id, row.conversation_id, row.ai_ownership_version, outreach_id,
     )
 
 
@@ -188,7 +193,7 @@ async def deliver_next(
     if isinstance(claimed, bool):
         return claimed
 
-    sms, provider, attempt, tenant_id, conversation_id, version = claimed
+    sms, provider, attempt, tenant_id, conversation_id, version, outreach_id = claimed
     receipt = failure = None
     try:
         async with delivery_fence(sessions, tenant_id, conversation_id) as connection:
@@ -214,9 +219,25 @@ async def deliver_next(
                     or_(SMSDelivery.expires_at.is_(None), SMSDelivery.expires_at > func.clock_timestamp()),
                     or_(SMSDelivery.inbound_guard_id.is_(None), ~waiting & relevant),
                 )
-            submission = await connection.scalar(update(SMSDelivery).where(
+            mark_submission = update(SMSDelivery).where(
                 *attempt_row, *eligibility,
-            ).values(submission_started=True).returning(SMSDelivery.id))
+            ).values(submission_started=True).returning(SMSDelivery.id)
+            if outreach_id is None:
+                submission = await connection.scalar(mark_submission)
+            else:
+                async with sessions.begin() as session:
+                    # Linearize proactive submission with consent updates and release the lock before transport I/O.
+                    await session.execute(select(func.pg_advisory_xact_lock(
+                        func.hashtextextended(f"servicepilot:inbound:{tenant_id}", 0)
+                    )))
+                    outreach = await session.get_one(Outreach, outreach_id, with_for_update=True)
+                    suppression = await dispatch_reason(session, settings, outreach)
+                    if suppression is not None:
+                        await session.execute(update(SMSDelivery).where(*attempt_row).values(
+                            status="failed", lease_expires_at=None, error_code=suppression,
+                        ))
+                        return True
+                    submission = await session.scalar(mark_submission)
             if submission is None:
                 if version is not None:
                     deferred = await connection.scalar(update(SMSDelivery).where(
