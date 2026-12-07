@@ -1,9 +1,16 @@
 .env
 .env.*
 !.env.example
+/.envrc
 /docs/
 /planning/
+/PRODUCT.md
+/DESIGN.md
+.impeccable/
+.vscode/
+.idea/
 .venv/
+.venv-*/
 .uv-cache/
 .pytest_cache/
 .mypy_cache/
@@ -15,6 +22,7 @@ __pycache__/
 .tmp/
 *.tmp
 *.bundle
+*.log
 .aws/
 .secrets/
 secrets/
@@ -23,3 +31,9 @@ credentials.json
 *.pem
 *.p12
 *.pfx
+/frontend/node_modules/
+/frontend/dist/
+/frontend/playwright-report/
+/frontend/test-results/
+/frontend/playwright/.auth/
+/frontend/.vite/
