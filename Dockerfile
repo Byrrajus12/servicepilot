@@ -10,7 +10,7 @@ COPY servicepilot ./servicepilot
 COPY alembic.ini ./
 COPY alembic ./alembic
 
-RUN useradd --system --uid 10001 servicepilot
+RUN useradd --system --uid 10001 servicepilot && install -d -o servicepilot -g servicepilot /run/servicepilot
 
 FROM base AS test
 RUN uv sync --locked --no-cache

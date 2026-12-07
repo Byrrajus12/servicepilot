@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import signal
+from os import getenv
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from tempfile import gettempdir
@@ -16,20 +17,21 @@ from servicepilot.sms.delivery import deliver_next
 from servicepilot.sms.transport import SimulationTransport, TwilioTransport
 
 logger = logging.getLogger(__name__)
-HEARTBEAT = Path(gettempdir()) / "servicepilot-worker.heartbeat"
+HEARTBEAT = Path(getenv("WORKER_HEARTBEAT_FILE") or Path(gettempdir()) / "servicepilot-worker.heartbeat")
 
 
 async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
     engine = build_engine(settings)
     sessions = build_session_factory(engine)
-    HEARTBEAT.unlink(missing_ok=True)
+    heartbeat = Path(settings.worker_heartbeat_file) if settings.worker_heartbeat_file else HEARTBEAT
+    heartbeat.unlink(missing_ok=True)
 
     async def consume(work: Callable[[], Awaitable[bool]]) -> None:
         while not stop.is_set():
             worked = False
             try:
                 worked = await work()
-                HEARTBEAT.touch()
+                heartbeat.touch()
             except Exception as exc:
                 logger.error("Worker operation failed in %s (%s)", work.__name__, type(exc).__name__)
             if not worked and not stop.is_set():
@@ -64,7 +66,7 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
                 for _ in range(delivery_slots):
                     tasks.create_task(consume(run_delivery))
     finally:
-        HEARTBEAT.unlink(missing_ok=True)
+        heartbeat.unlink(missing_ok=True)
         await engine.dispose()
         logger.info("SMS worker stopped")
 

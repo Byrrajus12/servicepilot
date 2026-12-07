@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     agent_max_turns: int = Field(default=7, ge=1, le=10)
     agent_max_attempts: int = Field(default=3, ge=1, le=10)
     worker_poll_seconds: float = Field(default=1, ge=0.1, le=30)
+    worker_heartbeat_file: str | None = None
     worker_concurrency: int = Field(default=4, ge=1, le=16)
     worker_retry_base_seconds: float = Field(default=2, ge=0.1, le=60)
     sms_delivery_max_attempts: int = Field(default=5, ge=1, le=10)
@@ -72,6 +73,13 @@ class Settings(BaseSettings):
     def validate_twilio(self) -> "Settings":
         if self.outreach_start_hour >= self.outreach_end_hour:
             raise ValueError("Outreach end hour must follow the start hour")
+        if self.public_demo and (
+            not self.enable_guided_demo or not self.openai_api_key or self.dealership_api_keys
+            or self.enable_staff_sms_demo or self.twilio_number_routes or self.twilio_auth_token
+            or self.twilio_account_sid or self.sms_public_webhook_base_url
+            or not self.feedback_origin.startswith("https://")
+        ):
+            raise ValueError("PUBLIC_DEMO requires guided demo, OpenAI, HTTPS and dedicated simulation settings")
         if self.enable_guided_demo and (
             not self.enable_sms_simulation or self.sms_transport != "simulation"
             or self.staff_browser_origin != self.feedback_origin
