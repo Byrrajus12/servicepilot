@@ -14,6 +14,7 @@ from servicepilot.appointments.service import AppointmentError
 from servicepilot.config import Settings
 from servicepilot.conversations.routes import router as sms_simulation_router
 from servicepilot.db.session import build_engine, build_session_factory
+from servicepilot.guided.routes import router as guided_router
 from servicepilot.lifecycle.feedback import router as feedback_router
 from servicepilot.sms.routes import router as twilio_router
 from servicepilot.staff.hub import router as hub_router
@@ -45,12 +46,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(staff_router)
     app.include_router(hub_router)
     app.include_router(staff_demo_router)
+    app.include_router(guided_router)
 
     @app.middleware("http")
     async def prevent_staff_caching(request: Request, call_next):
         path = request.url.path
         response = await call_next(request)
-        if path.startswith("/staff/"):
+        if path.startswith(("/staff/", "/guided/")):
             response.headers["Cache-Control"] = "no-store"
         if path == "/feedback":
             response.headers["Cache-Control"] = "no-store"

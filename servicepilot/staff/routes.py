@@ -193,10 +193,13 @@ async def view_thread(session: AsyncSession, conversation: Conversation) -> dict
 
 
 async def issue_session(body: Login, request: Request) -> tuple[str, datetime]:
+    from servicepilot.guided.models import DemoRun
+
     sessions = request.app.state.session_factory
     async with sessions() as session:
         employee = await session.scalar(select(Employee).join(Tenant, Tenant.id == Employee.tenant_id).where(
             Tenant.slug == body.dealership, Employee.username == body.username,
+            ~exists(select(DemoRun.id).where(DemoRun.tenant_id == Tenant.id)),
         ))
     if not await password_matches(body.password.get_secret_value(), employee) or employee.disabled:
         raise unauthorized()
@@ -232,7 +235,11 @@ async def logout(tx: EmployeeTransaction, request: Request) -> Response:
     session, _, employee_session = tx
     employee_session.revoked_at = await session.scalar(select(func.clock_timestamp()))
     response = Response(status_code=204)
-    if origin := request.app.state.settings.staff_browser_origin:
+    if getattr(request.state, "demo_visit", None) is not None:
+        from servicepilot.guided.session import delete_cookie
+
+        delete_cookie(response, request.app.state.settings, staff=True)
+    elif origin := request.app.state.settings.staff_browser_origin:
         response.delete_cookie(browser_cookie(origin), secure=origin.startswith("https://"), httponly=True,
                                samesite="strict")
     return response
@@ -427,7 +434,8 @@ async def consultation_for_staff(
 
 
 @router.put("/conversations/{conversation_id}/consultations/{consultation_id}/answer")
-async def answer(conversation_id: UUID, consultation_id: UUID, body: Answer, tx: EmployeeTransaction) -> dict:
+async def answer(conversation_id: UUID, consultation_id: UUID, body: Answer, tx: EmployeeTransaction,
+                 request: Request) -> dict:
     session, employee, _ = tx
     conversation, consultation = await consultation_for_staff(session, employee, conversation_id, consultation_id)
     if consultation.answered_by == employee.id and consultation.public_fact == body.public_fact:
@@ -438,6 +446,11 @@ async def answer(conversation_id: UUID, consultation_id: UUID, body: Answer, tx:
     ):
         raise HTTPException(409, "Consultation is no longer open")
     now = await session.scalar(select(func.clock_timestamp()))
+    if visit := getattr(request.state, "demo_visit", None):
+        from servicepilot.guided.session import require_idle, take_turn
+
+        await require_idle(session, visit)
+        take_turn(visit, request.app.state.settings)
     await enqueue_answer(session, consultation, employee.id, body.public_fact, now)
     await session.flush()
     return consultation_view(consultation)
@@ -508,7 +521,7 @@ def unfinished_work(conversation: Conversation):
 
 @router.put("/conversations/{conversation_id}/ownership/{owner}")
 async def set_ownership(
-    conversation_id: UUID, owner: Literal["ai", "human"], body: Ownership, tx: EmployeeTransaction,
+    conversation_id: UUID, owner: Literal["ai", "human"], body: Ownership, tx: EmployeeTransaction, request: Request,
 ) -> dict:
     session, employee, _ = tx
     await lock_ownership_change(session, employee.tenant_id, conversation_id)
@@ -518,6 +531,15 @@ async def set_ownership(
         raise HTTPException(409, "Ownership changed")
     if owner == conversation.owner:
         return await view_thread(session, conversation)
+    if owner == "ai" and (visit := getattr(request.state, "demo_visit", None)):
+        from servicepilot.guided.session import require_idle
+
+        await require_idle(session, visit)
+        if visit.active_scenario == "takeover":
+            from servicepilot.guided.scenarios import employee_sms_status
+
+            if await employee_sms_status(session, conversation, employee.id) != "delivered":
+                raise HTTPException(409, "Wait for your customer SMS to be delivered before returning control.")
     previous = conversation.owner
     now = await session.scalar(select(func.clock_timestamp()))
     conversation.owner = owner

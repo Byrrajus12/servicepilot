@@ -18,6 +18,7 @@ from servicepilot.customers.models import Customer
 from servicepilot.lifecycle.models import LifecycleEvent, MaintenanceDue, Outreach, ServiceVisit, Survey
 from servicepilot.lifecycle.schemas import MaintenanceSummary, OutreachSummary, Page, ServiceHistoryEntry
 from servicepilot.sms.models import SMSDelivery
+from servicepilot.sms.policy import consent_for
 from servicepilot.staff.auth import EmployeeTransaction
 from servicepilot.staff.consultations import followup_status, with_followup
 from servicepilot.staff.models import Consultation, OwnershipEvent, StaffNote
@@ -238,8 +239,10 @@ async def customer_detail(customer_id: UUID, tx: EmployeeTransaction, offset: Of
         Vehicle.tenant_id == employee.tenant_id, Vehicle.customer_id == customer.id,
     ).order_by(Vehicle.model_year.desc(), Vehicle.id).offset(offset).limit(limit + 1))
     dealer = await session.get_one(Tenant, employee.tenant_id)
+    consent = await consent_for(session, employee.tenant_id, "simulation", customer.phone_number, SIMULATED_RECIPIENT)
     return customer_view(customer) | {
         "outreach_enabled": dealer.proactive_outreach,
+        "sms_suppressed": bool(consent and consent.suppressed),
         "relationship": customer.service_relationship,
         "preferences": {
             "appointment": customer.appointment_reminders, "maintenance": customer.maintenance_reminders,

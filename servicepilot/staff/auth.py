@@ -8,9 +8,11 @@ from typing import Annotated
 from anyio import CapacityLimiter, to_thread
 from fastapi import Depends, HTTPException, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import and_, select
+from sqlalchemy import and_, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from servicepilot.guided.models import DemoRun
+from servicepilot.guided.session import active_employee, cookie_name, take_write
 from servicepilot.staff.models import Employee, EmployeeSession
 
 SESSION_TTL = timedelta(hours=12)
@@ -67,10 +69,15 @@ async def employee_transaction(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer)],
 ) -> AsyncIterator[tuple[AsyncSession, Employee, EmployeeSession]]:
     origin = request.app.state.settings.staff_browser_origin
+    guided = request.headers.get("x-servicepilot-workspace") == "guided"
+    if request.app.state.settings.public_demo and not guided:
+        raise unauthorized()
     token = credentials.credentials if credentials else None
-    if token is None and origin:
+    if guided:
+        token = request.cookies.get(cookie_name(request.app.state.settings, staff=True))
+    elif token is None and origin:
         token = request.cookies.get(browser_cookie(origin))
-    if token and credentials is None and request.method not in ("GET", "HEAD", "OPTIONS"):
+    if token and (guided or credentials is None) and request.method not in ("GET", "HEAD", "OPTIONS"):
         require_browser_origin(request)
     if not token or len(token) > 128:
         raise unauthorized()
@@ -82,10 +89,16 @@ async def employee_transaction(
                 EmployeeSession.token_digest == digest_token(token),
                 EmployeeSession.revoked_at.is_(None), EmployeeSession.expires_at > datetime.now(UTC),
                 Employee.disabled.is_(False),
+                exists(select(DemoRun.id).where(DemoRun.tenant_id == Employee.tenant_id)) == guided,
             )
         )).one_or_none()
         if result is None:
             raise unauthorized()
+        if guided:
+            visit, now = await active_employee(session, request, result.Employee.tenant_id)
+            request.state.demo_visit = visit
+            if request.method not in ("GET", "HEAD"):
+                take_write(visit, now)
         expected_employee = request.headers.get("x-servicepilot-employee")
         if credentials is None and expected_employee and expected_employee != str(result.Employee.id):
             raise unauthorized()

@@ -16,7 +16,8 @@ from servicepilot.customers.models import Customer
 from servicepilot.lifecycle.models import Outreach
 from servicepilot.seed import create_simulation_customer
 from servicepilot.sms.ingest import ingest_sms
-from servicepilot.sms.models import SMSDelivery
+from servicepilot.sms.models import SMSConsent, SMSDelivery
+from servicepilot.sms.policy import consent_for
 from servicepilot.staff.auth import EmployeeTransaction
 from servicepilot.staff.hub import Limit, Offset, customer_view, delivery_join, demo_enabled, page_of
 from servicepilot.staff.routes import Input, StaffRoute
@@ -161,7 +162,14 @@ async def message_page(session, dealer, customer, limit, before_at=None, before_
         (Conversation.status == "open").desc(), Conversation.updated_at.desc(), Conversation.id,
     ).limit(1))
     advisor_pending = False
-    if thread and thread.status == "open" and thread.owner == "ai":
+    consent = await consent_for(session, dealer.id, "simulation", customer.phone_number, SIMULATED_RECIPIENT)
+    sms_suppressed = bool(consent and consent.suppressed)
+    if thread and thread.status == "open" and thread.owner == "ai" and not sms_suppressed:
+        suppressed = exists(select(SMSConsent.id).where(
+            SMSConsent.tenant_id == dealer.id, SMSConsent.channel == "simulation",
+            SMSConsent.sender == thread.sender_number, SMSConsent.recipient == thread.recipient_number,
+            or_(SMSConsent.suppressed, SMSConsent.last_opt_out_at >= Message.created_at),
+        ))
         advisor_pending = bool(await session.scalar(select(exists(select(AgentExecution.id).join(
             Message, and_(Message.tenant_id == AgentExecution.tenant_id,
                           Message.conversation_id == AgentExecution.conversation_id,
@@ -171,7 +179,7 @@ async def message_page(session, dealer, customer, limit, before_at=None, before_
                               SMSDelivery.conversation_id == AgentExecution.conversation_id,
                               SMSDelivery.id == AgentExecution.reply_id),
         ).where(
-            AgentExecution.tenant_id == dealer.id, AgentExecution.conversation_id == thread.id,
+            AgentExecution.tenant_id == dealer.id, AgentExecution.conversation_id == thread.id, ~suppressed,
             or_(work_pending, and_(AgentExecution.status == "completed", SMSDelivery.provider == "simulation",
                                    SMSDelivery.ai_ownership_version == thread.ownership_version,
                                    SMSDelivery.status.in_(("pending", "sending")))),
@@ -179,6 +187,7 @@ async def message_page(session, dealer, customer, limit, before_at=None, before_
     return {
         "customer": customer_view(customer), "dealership": dealer.name,
         "conversation_id": thread.id if thread else None, "advisor_pending": advisor_pending,
+        "sms_suppressed": sms_suppressed,
         "items": [dict(row) for row in results[:limit]],
         "before": {"before_at": results[limit - 1]["at"], "before_id": results[limit - 1]["id"]}
         if len(results) > limit else None,

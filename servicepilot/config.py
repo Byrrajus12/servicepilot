@@ -72,6 +72,11 @@ class Settings(BaseSettings):
     def validate_twilio(self) -> "Settings":
         if self.outreach_start_hour >= self.outreach_end_hour:
             raise ValueError("Outreach end hour must follow the start hour")
+        if self.enable_guided_demo and (
+            not self.enable_sms_simulation or self.sms_transport != "simulation"
+            or self.staff_browser_origin != self.feedback_origin
+        ):
+            raise ValueError("Guided demo requires simulation and matching staff and feedback origins")
         if self.sms_transport != "twilio":
             return self
         if not fullmatch(r"AC[0-9a-fA-F]{32}", self.twilio_account_sid or "") or not (
