@@ -14,7 +14,7 @@ from servicepilot.conversations.schemas import InboundSMS
 from servicepilot.customers.models import Customer
 from servicepilot.guided.journey import current_journey, journey_state, owner_key
 from servicepilot.guided.models import APPOINTMENT_JOURNEY, DemoAppointmentJourney, DemoRun, DemoVisit
-from servicepilot.guided.referrals import REFERRAL_PATTERN, record_opening
+from servicepilot.guided.referrals import REFERRAL_PATTERN, record_opening, visitor_sms
 from servicepilot.guided.scenarios import JOURNEY_COPY, SCENARIOS, provision, state
 from servicepilot.guided.session import (
     Transaction, authorized_visit, browser_token, credential_digest, current_run_query,
@@ -262,6 +262,11 @@ async def messages(key: str, generation: UUID, session: Transaction, request: Re
     customer = await session.get_one(Customer, run.customer_id)
     result = await message_page(session, dealer, customer, 40, before_at, before_id)
     result["customer"] = {"name": customer.name}
+    accepted = select(Message.id).where(Message.tenant_id == run.tenant_id, *visitor_sms())
+    if run.scenario == APPOINTMENT_JOURNEY:
+        # Older messages have no stage. Treat their shared history conservatively.
+        accepted = accepted.where(or_(Message.guided_stage == key, Message.guided_stage.is_(None)))
+    result["customer_has_texted"] = await session.scalar(select(accepted.exists()))
     return result
 
 
@@ -295,10 +300,14 @@ async def send(key: str, generation: UUID, body: DemoMessage, session: Transacti
             raise HTTPException(409, records.get("journey_problem",
                 "This stage needs a current appointment. Restart the journey or open this scenario independently."))
     take_turn(visit, settings)
-    return await ingest_sms(session, settings, run.tenant_id, InboundSMS(
+    receipt = await ingest_sms(session, settings, run.tenant_id, InboundSMS(
         sender_phone=customer.phone_number, recipient_phone=SIMULATED_RECIPIENT,
         body=body.body, provider="simulation", external_message_id=external,
     ))
+    if run.scenario == APPOINTMENT_JOURNEY and receipt.status == "persisted":
+        message = await session.get_one(Message, receipt.message_id)
+        message.guided_stage = key
+    return receipt
 
 
 @router.post("/scenarios/{key}/workspace")

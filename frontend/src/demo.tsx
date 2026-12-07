@@ -83,10 +83,10 @@ export function Demo() {
   </main>
 }
 
-export function Phone({ path, timezone, dealership, number, drafts, suggestion, awaitOutreach, outreachReady, canSend = true, draftKey }: {
+export function Phone({ path, timezone, dealership, number, drafts, suggestion, suggestAction, awaitOutreach, outreachReady, canSend = true, draftKey }: {
   path: string; timezone: string; dealership: string; number?: string
   drafts: Map<string, string>; suggestion?: string; awaitOutreach?: boolean; outreachReady?: boolean
-  canSend?: boolean; draftKey?: string
+  canSend?: boolean; draftKey?: string; suggestAction?: boolean
 }) {
   const history = useHistory<DemoMessage, DemoPage>(path, 2250)
   const [, updateDraft] = useState(0)
@@ -155,8 +155,10 @@ export function Phone({ path, timezone, dealership, number, drafts, suggestion, 
       {!suppressed && send.data?.processing && receiptLabels[send.data.processing] && <span>{receiptLabels[send.data.processing]}</span>}
     </div>
     {send.error && <Problem error={send.error} compact />}
-    {data && canCompose && !suppressed && suggestion && !drafts.get(key) && (draftKey || !messages.some(message => message.direction === 'inbound')) &&
-      <button type="button" className="guided-suggestion" onClick={insertSuggestion}>Use suggested message</button>}
+    {data && canCompose && !suppressed && suggestion && !data.customer_has_texted && !send.data &&
+      <button type="button" className="guided-suggestion"
+        data-guided-action={suggestAction && !drafts.get(key) ? 'suggestion' : undefined}
+        aria-disabled={!!drafts.get(key)} onClick={insertSuggestion}>Use suggested message</button>}
     {data && (canCompose || !!drafts.get(key)) && <footer className="phone-compose"><Composer title="Customer SMS" placeholder="Text message…" action="Send" limit={number ? 1600 : 500} busy={send.isPending || !canCompose} enterToSend compactSend draft={drafts.get(key) ?? ''} onDraft={(value, submitted) => {
       if (submitted !== undefined && drafts.get(key) !== submitted) return
       if (value.trim()) drafts.set(key, value)

@@ -133,6 +133,7 @@ export interface DemoPage extends TimelinePage<DemoMessage> {
   conversation_id: string | null
   advisor_pending?: boolean
   sms_suppressed?: boolean
+  customer_has_texted?: boolean
 }
 export interface DemoReceipt {
   conversation_id: string
