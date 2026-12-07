@@ -20,6 +20,16 @@ class Settings(BaseSettings):
     database_url: str
     dealership_api_keys: dict[str, SecretStr] = Field(default_factory=dict)
     enable_sms_simulation: bool = False
+    enable_guided_demo: bool = False
+    public_demo: bool = False
+    demo_invite_code: SecretStr | None = None
+    demo_session_minutes: int = Field(default=120, ge=10, le=480)
+    demo_turn_limit: int = Field(default=65, ge=20, le=150)
+    demo_reset_limit: int = Field(default=8, ge=0, le=20)
+    demo_active_sessions: int = Field(default=15, ge=1, le=100)
+    demo_sessions_per_hour: int = Field(default=30, ge=1, le=500)
+    demo_retained_runs: int = Field(default=1000, ge=11, le=10000)
+    demo_retention_hours: int = Field(default=24, ge=1, le=168)
     openai_api_key: SecretStr | None = None
     agent_model: str = Field(default=DEFAULT_ADVISOR_MODEL, min_length=1, max_length=120)
     agent_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
