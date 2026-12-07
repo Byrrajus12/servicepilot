@@ -12,6 +12,7 @@ import { Settings } from './settings'
 import { Feedback } from './feedback'
 import { Outreach } from './lifecycle'
 import { Demo } from './demo'
+import { Guided } from './guided'
 
 const Theme = createContext({ dark: false, toggle: () => {} })
 export function ThemeProvider({ children }: { children: ReactNode }) {
@@ -241,7 +242,7 @@ function Shell({ context }: { context: WorkspaceContext }) {
   </div>
 }
 export function App() {
-  return <Routes><Route path="feedback" element={<Feedback />} /><Route element={<Protected />}>
+  return <Routes><Route path="feedback" element={<Feedback />} /><Route path="experience/:scenario?" element={<Guided />} /><Route element={<Protected />}>
     <Route index element={<Navigate replace to="/inbox" />} />
     <Route path="login" element={<Navigate replace to="/inbox" />} />
     <Route path="overview" element={<Overview />} />
