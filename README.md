@@ -146,12 +146,84 @@ Visitor and guided employee cookies are Secure, HttpOnly, and host-only. Access 
 
 A visitor can use a fresh visit when capacity permits. Each accepted turn can use multiple model requests, including tool turns, follow-up checks, and retries. Use a dedicated OpenAI project key, configure spend alerts or hard enforcement, and set `DEMO_INVITE_CODE` if access should require an invitation. The application limits activity. Dollar limits are configured in the OpenAI project.
 
-Expired or ended visits and retired generations lose visitor access. Workers skip their queued work. The retention window defaults to 24 hours. Physical cleanup is an operator task. Schedule maintenance and monitor the retained counts so the cap does not prevent new visits. Stop the API and worker, repeat the cleanup command when it removes a full batch, then restart both services.
+### Referral links and private reports
+
+Share a link such as [`https://smsagent.saibyrraju.com/experience?ref=demo01`](https://smsagent.saibyrraju.com/experience?ref=demo01). Use an opaque code of 1–32 lowercase letters, digits, hyphens or underscores, beginning with a letter or digit. Keep any code-to-recipient mapping privately. A referred opening is recorded when the browser loads the guided app and has its demo cookie, even if the visitor never starts a scenario. Opening the same link with the same cookie counts once. Each link opened with that cookie can appear alongside the same visit. Starting a fresh session in the same tab renews the cookie and can add a new opening for the carried referral. A code provides no access privileges and browser attribution is ambiguous for link previews, automation and forwarded links.
+
+From the deployment checkout over SSH, define this helper and use the UUID shown on the visit row.
 
 ```sh
-docker compose --env-file .env.public -f compose.public.yml stop api worker
-docker compose --env-file .env.public -f compose.public.yml run --rm --no-deps worker python -m servicepilot.guided.cleanup --services-stopped --batch 100
-docker compose --env-file .env.public -f compose.public.yml start worker api
+sp() { docker compose --env-file .env.public -f compose.public.yml "$@"; }
+sp exec -T api python -m servicepilot.guided.report list --limit 20
+sp exec -T api python -m servicepilot.guided.report list --ref demo01
+visit_id=00000000-0000-4000-8000-000000000001 # Replace with the reported UUID.
+sp exec -T api python -m servicepilot.guided.report show "$visit_id"
+(umask 077; sp exec -T api python -m servicepilot.guided.report show "$visit_id" --json > "visit-$visit_id.json")
 ```
 
-For a local cleanup, use the same commands with the default Compose file and environment. The bundled Inter font includes its SIL Open Font License and copyright notice in `frontend/public/inter-OFL.txt`.
+`opening only` means no retained visit matches the browser. A visit can also exist before any interaction is observed. Engagement is the elapsed time between the first retained scenario start and the latest recorded visitor activity. It is an estimate, and a single observed action gives zero seconds. Counts cover retained records and omit seeded customer messages. Connected progress can include steps completed through another stage. Existing walkthrough messages have no individual stage label. Reports cover persisted activity and delivery or execution failures, so client errors and actions without a durable record may be unavailable. Keep exports private and delete them on the same retention schedule.
+
+### Retention and scheduled maintenance
+
+Visits expire independently of storage retention. The default retention window is 24 hours after the visit ends or expires, or after a scenario is reset. An opening without a visit is eligible for cleanup after the window elapses from opening. For seven days, edit `.env.public` and set `DEMO_RETENTION_HOURS=168`. Apply the environment change with the deployment update below.
+
+Run maintenance manually from the deployed checkout with `sudo bash deploy/maintain-guided.sh`. For hourly maintenance, install these systemd units from that checkout after updating the deployment.
+
+```sh
+repo="$(pwd -P)"
+sudo tee /etc/systemd/system/servicepilot-guided-maintenance.service >/dev/null <<EOF
+[Unit]
+Description=ServicePilot guided demo cleanup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=$repo
+ExecStart=/bin/bash "$repo/deploy/maintain-guided.sh"
+EOF
+sudo tee /etc/systemd/system/servicepilot-guided-maintenance.timer >/dev/null <<'EOF'
+[Unit]
+Description=Run ServicePilot guided demo cleanup hourly
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now servicepilot-guided-maintenance.timer
+systemctl list-timers --all servicepilot-guided-maintenance.timer
+sudo journalctl -u servicepilot-guided-maintenance.service -n 50 --no-pager
+```
+
+The script locks out overlapping maintenance, checks whether cleanup is due, and defers while guided visits are active. When cleanup runs, it briefly stops the API and worker, rechecks for active visits, drains the existing bounded cleanup batches and restarts both services even if cleanup fails. PostgreSQL and Caddy stay up with their existing volumes. Longer retention and repeated deferral leave more records in storage. If new sessions start hitting capacity, use a quieter maintenance window or shorten retention. Avoid running a deployment at the same time as maintenance.
+
+### Updating this deployment
+
+After the reviewed changes are committed and available on the deployment branch, run from the production checkout.
+
+```sh
+(
+  set -eu
+  umask 077
+  sp() { docker compose --env-file .env.public -f compose.public.yml "$@"; }
+  git pull --ff-only
+  sp config --quiet
+  mkdir -p "$HOME/servicepilot-backups"
+  backup="$HOME/servicepilot-backups/servicepilot-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  sp exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup"
+  test -s "$backup"
+  sp build migrate api worker web
+  sp up -d --no-build --wait --wait-timeout 180
+  sp exec -T api alembic current
+  curl --fail --show-error https://smsagent.saibyrraju.com/api/ready
+)
+```
+
+Expect Alembic `0014 (head)` for this update. Backups can contain transcripts. Keep them private and expire them under the same retention policy. For local verification without Playwright or live-model calls, run `.\scripts\Verify-Phase7.ps1 -SkipBrowser -PublicBuild` in PowerShell from the repository root.
+
+The bundled Inter font includes its SIL Open Font License and copyright notice in `frontend/public/inter-OFL.txt`.
