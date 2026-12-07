@@ -19,6 +19,7 @@ class Tenant(Record, Base):
         CheckConstraint("service_capacity > 0", name="service_capacity"),
     )
 
+    proactive_outreach: Mapped[bool] = mapped_column(server_default="false")
     slug: Mapped[str] = mapped_column(String(100), unique=True)
     name: Mapped[str] = mapped_column(String(200))
     timezone: Mapped[str] = mapped_column(String(100), server_default="America/Detroit")

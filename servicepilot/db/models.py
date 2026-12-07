@@ -6,6 +6,7 @@ from servicepilot.conversations.models import Conversation, Message
 from servicepilot.conversations.pending import AppointmentActionResult
 from servicepilot.customers.models import Customer
 from servicepilot.integrations.models import IntegrationEvent
+from servicepilot.lifecycle.models import LifecycleEvent, MaintenanceDue, Outreach, ServiceVisit, Survey
 from servicepilot.sms.models import SMSConsent, SMSDelivery
 from servicepilot.staff.models import Consultation, Employee, EmployeeSession, OwnershipEvent, StaffNote
 from servicepilot.tenancy.models import Tenant
@@ -23,6 +24,11 @@ __all__ = [
     "EmployeeSession",
     "IntegrationEvent",
     "Message",
+    "LifecycleEvent",
+    "MaintenanceDue",
+    "Outreach",
+    "ServiceVisit",
+    "Survey",
     "OwnershipEvent",
     "SMSConsent",
     "SMSDelivery",
